@@ -96,6 +96,34 @@ enum Geometry {
         }
     }
 
+    /// Snap a point-space value to the backing pixel grid so 1x OLED and
+    /// scaled HiDPI outlines stay sharp instead of straddling two pixels.
+    static func pixelAlign(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+        guard scale > 0 else { return value }
+        return (value * scale).rounded() / scale
+    }
+
+    static func pixelAlign(_ rect: CGRect, scale: CGFloat) -> CGRect {
+        let minX = pixelAlign(rect.minX, scale: scale)
+        let minY = pixelAlign(rect.minY, scale: scale)
+        let maxX = pixelAlign(rect.maxX, scale: scale)
+        let maxY = pixelAlign(rect.maxY, scale: scale)
+        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+    }
+
+    /// Prefer the display that owns most of the window. Ultrawide panels and
+    /// mixed-scale multi-monitor layouts otherwise pick the wrong backing scale.
+    static func screenIndex(containing rect: CGRect, screens: [CGRect]) -> Int? {
+        var best: (index: Int, area: CGFloat)?
+        for (index, screen) in screens.enumerated() {
+            let intersection = screen.intersection(rect)
+            guard !intersection.isNull, !intersection.isEmpty else { continue }
+            let area = intersection.width * intersection.height
+            if best == nil || area > best!.area { best = (index, area) }
+        }
+        return best?.index ?? (screens.isEmpty ? nil : 0)
+    }
+
     static func windows(in entries: [[String: Any]], owners: Set<pid_t>) -> [CGRect] {
         var seen = Set<NSValue>()
         return entries.compactMap { entry in

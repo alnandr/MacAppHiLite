@@ -1,0 +1,13 @@
+name: macOS
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: XCTest
+        run: xcodebuild -project AppHiLite.xcodeproj -scheme AppHiLite -destination 'platform=macOS' -configuration Debug test CODE_SIGNING_ALLOWED=NO

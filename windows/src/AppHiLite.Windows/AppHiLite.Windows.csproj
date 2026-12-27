@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>AppHiLite.Windows</RootNamespace>
+    <AssemblyName>AppHiLite</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ApplicationTitle>AppHiLite</ApplicationTitle>
+    <Product>AppHiLite</Product>
+    <Company>Plummers' Software LLC</Company>
+    <Copyright>Copyright © 2026 Plummers' Software LLC. All rights reserved.</Copyright>
+    <Version>0.9.0</Version>
+    <Description>Highlight an app's windows by hovering its Windows 11 taskbar icon.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AppHiLite.Core\AppHiLite.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="app-icon.png">
+      <LogicalName>AppHiLite.Windows.app-icon.png</LogicalName>
+    </EmbeddedResource>
+    <None Include="..\..\..\license.md" Link="license.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

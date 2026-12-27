@@ -84,4 +84,25 @@ final class GlowTests: XCTestCase {
             XCTAssertEqual(layer.locations?.count, layer.colors?.count)
         }
     }
+
+    @MainActor
+    func testReduceMotionUsesDimmerSteadyGlowForOLED() throws {
+        let canvas = CALayer()
+        let glow = OuterGlow(in: canvas)
+        let box = CGRect(x: 70, y: 70, width: 3440, height: 1440)
+        glow.layout(around: box, radius: 13, reach: OuterGlow.windowReach,
+                    start: CACurrentMediaTime(), reduceMotion: true)
+        let layers = try XCTUnwrap(canvas.sublayers as? [CAGradientLayer])
+        XCTAssertEqual(layers.count, 8)
+        for layer in layers {
+            XCTAssertNil(layer.animation(forKey: "pulse"))
+            XCTAssertEqual(layer.opacity, 0.68, accuracy: 0.001)
+        }
+        glow.layout(around: box, radius: 13, reach: OuterGlow.windowReach,
+                    start: CACurrentMediaTime(), reduceMotion: false)
+        for layer in layers {
+            XCTAssertNotNil(layer.animation(forKey: "pulse"))
+            XCTAssertEqual(layer.opacity, 0.82, accuracy: 0.001)
+        }
+    }
 }
