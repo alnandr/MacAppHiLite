@@ -1,0 +1,44 @@
+name: AppHiLite
+options:
+  deploymentTarget:
+    macOS: "13.0"
+settings:
+  SWIFT_VERSION: "5.0"
+  CODE_SIGN_IDENTITY: "-"
+  ENABLE_HARDENED_RUNTIME: YES
+  MARKETING_VERSION: "0.9"
+  CURRENT_PROJECT_VERSION: "9"
+  GENERATE_INFOPLIST_FILE: YES
+targets:
+  AppHiLite:
+    type: application
+    platform: macOS
+    sources:
+      - AppHiLite
+      - path: license.md
+        buildPhase: resources
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: local.AppHiLite
+      CODE_SIGN_STYLE: Manual
+      CODE_SIGN_IDENTITY: "Apple Development"
+      DEVELOPMENT_TEAM: 25BPDA4NQ3
+      INFOPLIST_KEY_LSUIElement: YES
+      INFOPLIST_FILE: AppHiLite/Info.plist
+      INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+  AppHiLiteTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests
+      - AppHiLite/HighlightModel.swift
+      - AppHiLite/OuterGlow.swift
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: local.AppHiLiteTests
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+schemes:
+  AppHiLite:
+    build:
+      targets:
+        AppHiLite: all
+    test:
+      targets: [AppHiLiteTests]
