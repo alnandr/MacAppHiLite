@@ -4,12 +4,12 @@
 
 Find an app’s windows on a crowded desktop. Hold the pointer over its Dock icon for half a second and AppHiLite outlines the icon and every matching window on the current desktop, including those on other monitors. Nothing moves or takes focus.
 
-**[Download Beta 0.9 for macOS](https://github.com/davepl/MacAppHiLite/releases/tag/v0.9-beta)** · macOS 13 or later · Apple silicon and Intel
+**[Download Beta 0.9 for macOS](https://github.com/davepl/MacAppHiLite/releases/download/v0.9-beta/MacAppHiLite-0.9-beta.zip)** · macOS 13 or later · Apple silicon and Intel
 
 ## Install
 
-1. Download **MacAppHiLite-0.9-beta.dmg** from [Releases](https://github.com/davepl/MacAppHiLite/releases/tag/v0.9-beta) and open it.
-2. Drag **AppHiLite** to **Applications**, eject the disk image, and open AppHiLite from Applications.
+1. Download **MacAppHiLite-0.9-beta.zip** from [Releases](https://github.com/davepl/MacAppHiLite/releases/tag/v0.9-beta). The app is signed with Developer ID and notarized by Apple.
+2. Open the ZIP, move **AppHiLite** to **Applications**, and launch it from there. If you installed the earlier DMG, quit the old copy and replace it.
 3. Choose **Open System Settings**. In **Privacy & Security → Accessibility**, enable **AppHiLite**. If you dismissed the prompt, choose **Enable Accessibility…** from the overlapping-windows icon in the menu bar.
 4. Open two Finder windows and hover over Finder in the Dock. Both outlines should appear together.
 
