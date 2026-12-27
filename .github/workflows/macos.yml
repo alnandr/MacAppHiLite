@@ -1,7 +1,6 @@
 name: macOS
 
 on:
-  push:
   pull_request:
 
 concurrency:
@@ -10,7 +9,9 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # macos-latest is Apple silicon and was not acquired after repeated
+    # hosted-runner attempts. The Intel image is the fallback for XCTest.
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
       - name: XCTest
