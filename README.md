@@ -36,7 +36,7 @@ The icon outline approximates a rounded square. Apps with unusual icon shapes or
 
 The Xcode project, app icon and license are included. For a private build, open `AppHiLite.xcodeproj` and select your Apple Development team under **Signing & Capabilities**. The default team is the publisher’s. If you regenerate the project with XcodeGen, update `project.yml` first.
 
-With Xcode installed in Applications, use `make` to build, `make run` to launch the local build and `make test` for the XCTest suite (macOS 14 or later). Quit any running copy before replacing it. Use a consistent signing identity across builds to preserve Accessibility access. Development and public builds have separate bundle identifiers.
+With Xcode installed in Applications, use `make` to build, `make run` to launch the local build and `make test` for the XCTest suite (macOS 14 or later). Quit any running copy before replacing it. Use a consistent signing identity across builds to preserve Accessibility access. Development and public builds have separate bundle identifiers. Hosted GitHub macOS runners were not assigned for this fork, so run `make test` on a Mac.
 
 Publisher packaging instructions are in [docs/releasing.md](docs/releasing.md).
 
