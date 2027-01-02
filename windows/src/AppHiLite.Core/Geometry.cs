@@ -31,8 +31,8 @@ public static class Geometry
     }
 
     /// <summary>
-    /// Visible bounds to outline. Maximized windows sometimes extend past the work area,
-    /// which would hide part of the stroke.
+    /// Visible bounds to outline. Parts that hang off the desktop, or past the work area
+    /// for a maximized window, are trimmed so the whole stroke stays on screen.
     /// </summary>
     public static PixelRect VisibleBounds(PixelRect bounds, bool maximized, IReadOnlyList<MonitorInfo> monitors)
     {
@@ -45,6 +45,6 @@ public static class Geometry
             var work = monitor.WorkArea.IsEmpty ? monitor.Bounds : monitor.WorkArea;
             return bounds.Intersect(work);
         }
-        return bounds;
+        return bounds.Intersect(clip);
     }
 }

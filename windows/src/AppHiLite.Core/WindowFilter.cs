@@ -10,6 +10,7 @@ public static class WindowFilter
         "WorkerW",
         "ForegroundStaging",
         "ApplicationManager_DesktopShellWindow",
+        "Shell_OOBEProxy",
         "Windows.UI.Core.CoreWindow",
         "Windows.UI.Composition.DesktopWindowContentBridge",
         "DummyDWMListenerWindow",

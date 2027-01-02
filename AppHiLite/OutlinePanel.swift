@@ -18,7 +18,6 @@ final class OutlinePanel: NSPanel {
                    backing: .buffered, defer: true)
         isOpaque = false
         backgroundColor = .clear
-        colorSpace = .sRGB
         hasShadow = false
         ignoresMouseEvents = true
         hidesOnDeactivate = false
@@ -30,7 +29,6 @@ final class OutlinePanel: NSPanel {
         let canvas = NSView()
         canvas.setAccessibilityElement(false)
         canvas.wantsLayer = true
-        canvas.layer?.contentsFormat = .RGBA8Uint
         contentView = canvas
         glow = OuterGlow(in: canvas.layer!, color: color)
         for shape in [halo, edge, core] {
@@ -57,7 +55,8 @@ final class OutlinePanel: NSPanel {
         let reach = icon ? OuterGlow.iconReach(width: target.width) : OuterGlow.windowReach
         let padding: CGFloat = max(16, ceil(reach))
         let scale = Self.backingScale(for: target)
-        let outer = Geometry.pixelAlign(target.insetBy(dx: -padding, dy: -padding), scale: scale)
+        // AppKit places windows on whole points, so only the stroke snaps to pixels.
+        let outer = target.insetBy(dx: -padding, dy: -padding).integral
         if frame != outer || !isVisible || lastStart != start || lastStyle != style
             || reducedMotion != reduceMotion || lastScale != scale {
             lastStart = start
@@ -65,13 +64,13 @@ final class OutlinePanel: NSPanel {
             lastScale = scale
             reducedMotion = reduceMotion
             setFrame(outer, display: false)
-            contentView?.layer?.contentsScale = scale
             let width: CGFloat = icon ? min(3, target.width * 0.07) : 5
-            let inset = padding + width / 2 + 1
+            let inset = width / 2 + 1
             // Round only the panel, keeping the path on the actual artwork edge.
+            let aligned = Geometry.pixelAlign(target, scale: scale).offsetBy(dx: -outer.minX, dy: -outer.minY)
             let rect = icon
                 ? target.offsetBy(dx: -outer.minX, dy: -outer.minY)
-                : CGRect(origin: .zero, size: outer.size).insetBy(dx: inset, dy: inset)
+                : aligned.insetBy(dx: inset, dy: inset)
             let radius = min(icon ? rect.width * 0.24 : 13, min(rect.width, rect.height) / 2)
             let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
             CATransaction.begin()

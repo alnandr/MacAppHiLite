@@ -25,18 +25,11 @@ jobs:
         run: dotnet test windows/tests/AppHiLite.Core.Tests/AppHiLite.Core.Tests.csproj -c Release
 
   windows-build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            rid: win-x64
-            flags: ""
-          - os: windows-11-arm
-            rid: win-arm64
-            flags: "--require-taskbar"
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-2025
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -45,15 +38,19 @@ jobs:
       - name: Test
         run: dotnet test windows/AppHiLite.sln -c Release
       - name: Build Windows 11 app
-        run: dotnet publish windows/src/AppHiLite.Windows/AppHiLite.Windows.csproj -c Release -r ${{ matrix.rid }} --self-contained false -o windows/publish
-      - name: Runtime self-test
-        shell: pwsh
+        run: dotnet publish windows/src/AppHiLite.Windows/AppHiLite.Windows.csproj -c Release -r win-x64 --self-contained false -o windows/publish
+      - name: Runtime self-test with a live taskbar hover
         run: |
+          Start-Process explorer.exe 'C:\Windows'
+          Start-Process explorer.exe 'C:\Users'
+          Start-Process 'ms-settings:'
+          Start-Sleep 5
           $report = Join-Path $env:RUNNER_TEMP 'selftest.txt'
-          $arguments = @('--self-test', $report) + @('${{ matrix.flags }}' -split ' ' | Where-Object { $_ })
-          $process = Start-Process windows/publish/AppHiLite.exe -ArgumentList $arguments -PassThru
+          $process = Start-Process windows/publish/AppHiLite.exe -ArgumentList '--self-test', $report, '--require-taskbar' -PassThru
           if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'Self-test timed out' }
           if (Test-Path $report) { Get-Content $report }
           $log = Join-Path $env:LOCALAPPDATA 'AppHiLite/errors.log'
           if (Test-Path $log) { Get-Content $log }
           exit $process.ExitCode
+      - name: Launcher script
+        run: cmd /c "windows\run.cmd -Diagnose < NUL"

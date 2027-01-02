@@ -102,8 +102,6 @@ final class HoverMonitor {
         }
         nextPoll = now < trackUntil ? now : now + 0.16
         let screens = NSScreen.screens.map(\.frame)
-        // screens[0] is the menu-bar display, including a 3440x1440 ultrawide
-        // used as the primary panel. Height is in points for both 1x and HiDPI.
         guard let primary = screens.first, Geometry.nearDock(mouse, screens: screens),
               NSEvent.pressedMouseButtons == 0 else {
             clear()

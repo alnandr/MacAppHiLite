@@ -102,7 +102,7 @@ final class GlowTests: XCTestCase {
                     start: CACurrentMediaTime(), reduceMotion: false)
         for layer in layers {
             XCTAssertNotNil(layer.animation(forKey: "pulse"))
-            XCTAssertEqual(layer.opacity, 0.82, accuracy: 0.001)
+            XCTAssertEqual(layer.opacity, 0.85, accuracy: 0.001)
         }
     }
 }

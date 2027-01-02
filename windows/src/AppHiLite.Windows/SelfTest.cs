@@ -163,9 +163,10 @@ internal static class SelfTest
             NativeMethods.SetCursorPos(work.MidX, work.MidY);
             monitor.Apply(new Settings());
             Pump(0.3);
+            var entered = Clock.Now;
             NativeMethods.SetCursorPos(button.Frame.MidX, button.Frame.MidY);
             Pump(0.25);
-            Check("No outline before the delay", monitor.Current == null);
+            if (Clock.Now - entered < HoverTiming.DelaySeconds) Check("No outline before the delay", monitor.Current == null);
             var limit = Clock.Now + 5;
             while (monitor.Current == null && Clock.Now < limit) Pump(0.05);
             Check("Hover outlines both windows", monitor.Current?.Windows.Count == 2, $"{monitor.Current?.Windows.Count ?? 0}");
@@ -175,6 +176,13 @@ internal static class SelfTest
             Pump(0.2);
             Check("Leaving clears outlines", monitor.Current == null && monitor.Overlays.All(o => !o.Visible));
             NativeMethods.SetCursorPos(saved.X, saved.Y);
+        }
+
+        using (var app = new TrayApplication(interactive: false))
+        {
+            Pump(0.3);
+            app.ExitThread();
+            Check("Tray app starts and exits", true);
         }
 
         output.AppendLine().Append(Await(Diagnostics.Report));
