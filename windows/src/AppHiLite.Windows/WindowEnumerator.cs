@@ -15,7 +15,7 @@ internal sealed class WindowEnumerator : IDisposable
     private readonly uint selfPid;
     private readonly Dictionary<IntPtr, Identity> identities = [];
     private readonly Dictionary<string, string?> descriptions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string?> targets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string? Path, double ReadAt)> targets = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record Identity(uint Pid, uint AppPid, long Alternate, string? AppId, bool Authoritative,
         string? Path, string? Name, double ReadAt);
@@ -38,7 +38,10 @@ internal sealed class WindowEnumerator : IDisposable
 
     public string? ExecutableFor(string appId)
     {
-        if (!targets.TryGetValue(appId, out var path)) targets[appId] = path = AppResolver.ExecutableFor(appId);
+        // Apps rewrite their shortcuts after updates, so misses and hits both expire.
+        if (targets.TryGetValue(appId, out var hit) && Clock.Now - hit.ReadAt < 60) return hit.Path;
+        var path = AppResolver.ExecutableFor(appId);
+        targets[appId] = (path, Clock.Now);
         return path;
     }
 
@@ -63,6 +66,42 @@ internal sealed class WindowEnumerator : IDisposable
         }
         foreach (var stale in identities.Keys.Where(k => !live.Contains(k)).ToList()) identities.Remove(stale);
         return windows;
+    }
+
+    /// <summary>Raw facts for every visible top-level window, including ones filtered out.</summary>
+    public List<string> Inspect()
+    {
+        var lines = new List<string>();
+        var handles = new List<IntPtr>();
+        NativeMethods.EnumWindows((hwnd, _) =>
+        {
+            if (NativeMethods.IsWindowVisible(hwnd)) handles.Add(hwnd);
+            return true;
+        }, IntPtr.Zero);
+        foreach (var hwnd in handles)
+        {
+            NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid == selfPid) continue;
+            var className = NativeMethods.ClassName(hwnd);
+            if (WindowFilter.IsExcludedClass(className)) continue;
+            NativeMethods.GetWindowRect(hwnd, out var rect);
+            var (path, packageId) = AppResolver.ProcessIdentity(pid);
+            var owner = NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER);
+            NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloak, sizeof(int));
+            var deskHr = -1;
+            var onDesk = -1;
+            if (desktops != null) deskHr = desktops.IsWindowOnCurrentVirtualDesktop(hwnd, out onDesk);
+            var layered = NativeMethods.GetLayeredWindowAttributes(hwnd, out _, out var alpha, out var flags) ? $"{alpha}/{flags}" : "-";
+            var resolved = resolver.AppIdFor(hwnd, out var detail);
+            var kept = Read(hwnd, Clock.Now) != null;
+            lines.Add($"  0x{hwnd.ToInt64():X} {(kept ? "kept" : "skipped")} {className} exe={Path.GetFileName(path ?? "?")} {rect.ToPixelRect()} " +
+                      $"style=0x{NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE):X8} ex=0x{NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE):X8} " +
+                      $"owner={(owner == IntPtr.Zero ? "-" : $"0x{owner.ToInt64():X}/{NativeMethods.ClassName(owner)}/{(NativeMethods.IsWindowVisible(owner) ? "visible" : "hidden")}")} " +
+                      $"cloak={cloak} desktop={onDesk}/0x{deskHr:X8} alpha={layered}");
+            lines.Add($"      resolver={resolved ?? "-"} ({detail}) process={resolver.AppIdForProcess(pid) ?? "-"} " +
+                      $"window={AppResolver.WindowAppId(hwnd) ?? "-"} package={packageId ?? "-"} name={Describe(path) ?? "-"}");
+        }
+        return lines;
     }
 
     private AppWindow? Read(IntPtr hwnd, double now)

@@ -37,14 +37,14 @@ To uninstall, choose **Quit AppHiLite**, then delete `%LOCALAPPDATA%\Programs\Ap
 
 ## Troubleshooting
 
-Choose **Show Diagnostic Report** in the tray menu. The report lists your displays and scaling, each taskbar button, and which windows it matched. It includes app names and executable paths, and leaves out window titles. Unexpected errors go to `%LOCALAPPDATA%\AppHiLite\errors.log`.
+Hover the icon that misbehaves, then choose **Show Diagnostic Report** in the tray menu. The report lists your displays and scaling, each taskbar button, which windows it matched, your recent hovers, and the raw details of every visible window. It includes app names and executable paths, and leaves out window titles. Unexpected errors go to `%LOCALAPPDATA%\AppHiLite\errors.log`.
 
 `AppHiLite.exe --self-test report.txt` opens a few test windows and checks matching, rendering, and hovering. It moves the pointer briefly when it finds a Windows 11 taskbar.
 
 ## How it works
 
 - **Taskbar buttons** come from UI Automation on each taskbar. Their `Appid:` or `Window:` identifier ties a button to its windows.
-- **App identity** comes from the same shell resolver the taskbar uses. That interface is undocumented. If a Windows update removes it, AppHiLite falls back to documented app IDs, executable paths, and finally an unambiguous app name.
+- **App identity** comes from the same shell resolver the taskbar uses. That interface is undocumented. If that ID doesn't line up with the taskbar, or a Windows update removes the interface, AppHiLite falls back to documented app IDs, the executable behind the app's shortcut, and finally an unambiguous app name.
 - **Grouped and ungrouped taskbars** both work. On an ungrouped taskbar, hovering one button outlines every window of that app, as on macOS.
 - **Outlines** follow the DWM extended frame bounds in physical pixels under Per-Monitor DPI v2. Stroke width and glow scale with each display’s DPI, and the glow stays on the displays the window touches.
 - **Windows 11 thumbnail previews** still appear above the taskbar while you hover.

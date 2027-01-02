@@ -137,6 +137,35 @@ public class TaskbarAndMatcherTests
         Assert.Empty(AppMatcher.Match(item, windows, [item, other]).Windows);
     }
 
+    [Theory]
+    [InlineData("com.anysphere.sand", "electron.app.Grok Bot", "Grok Bot - 1 running window pinned")]
+    [InlineData("electron.app.Grok Bot", "com.anysphere.sand", "Grok Bot - 1 running window")]
+    [InlineData("com.anysphere.sand", "electron.app.Grok Bot", "Grok Bot - 1 ausgeführtes Fenster")]
+    public void RunningButtonSurvivesMismatchedIds(string buttonId, string windowId, string label)
+    {
+        var item = Button("Appid: " + buttonId, label);
+        var other = Button("Appid: Other", "Other - 1 running window");
+        AppWindow[] windows =
+        [
+            App(1, 4, "Other", @"C:\other.exe") with { AppIdAuthoritative = true },
+            App(2, 5, windowId, @"C:\Apps\Grok Bot\Grok Bot.exe") with { AppIdAuthoritative = true }
+        ];
+        var match = AppMatcher.Match(item, windows, [item, other], _ => null);
+        Assert.Equal(2, Assert.Single(match.Windows).Handle);
+    }
+
+    [Fact]
+    public void RunningFallbackStaysOffClaimedAndAmbiguousWindows()
+    {
+        var item = Button("Appid: Chrome.Profile2", "Chrome - 1 running window");
+        var other = Button("Appid: Chrome", "Chrome - 1 running window");
+        var claimed = App(1, 4, "Chrome", @"C:\chrome.exe") with { AppIdAuthoritative = true };
+        Assert.Empty(AppMatcher.Match(item, [claimed], [item, other], _ => null).Windows);
+
+        AppWindow[] two = [claimed, claimed with { Handle = 2, AppUserModelId = "Chrome.B" }];
+        Assert.Empty(AppMatcher.Match(item, two, [item], _ => null).Windows);
+    }
+
     [Fact]
     public void FindsTheTaskbarUnderThePointer()
     {

@@ -88,6 +88,21 @@ public static partial class TaskbarIdentity
         return PinnedSuffix().Replace(text, "").Trim();
     }
 
+    /// <summary>
+    /// True when the label says the app has open windows ("Grok Bot - 1 running window").
+    /// Other languages keep the same " - N ..." shape.
+    /// </summary>
+    public static bool ReportsRunningWindows(string? name) =>
+        !string.IsNullOrEmpty(name) && (RunningSuffix().IsMatch(name) || CountSuffix().IsMatch(name));
+
+    /// <summary>Electron apps that set no ID of their own are grouped as "electron.app.&lt;Name&gt;".</summary>
+    public static string? ElectronAppName(string? appId)
+    {
+        const string prefix = "electron.app.";
+        return appId != null && appId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && appId.Length > prefix.Length
+            ? appId[prefix.Length..].Trim() : null;
+    }
+
     /// <summary>Candidate app names inside a label, most specific first.</summary>
     public static IReadOnlyList<string> NameCandidates(string? name)
     {
@@ -129,6 +144,9 @@ public static partial class TaskbarIdentity
 
     [GeneratedRegex(@"\s+[-—–]\s+\d+\s+running windows?\b.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RunningSuffix();
+
+    [GeneratedRegex(@"\s+[-—–]\s+\d+\s+[^\d]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex CountSuffix();
 
     [GeneratedRegex(@"\s+pinned$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PinnedSuffix();

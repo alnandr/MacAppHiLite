@@ -56,6 +56,12 @@ internal sealed class TaskbarReader
         return root == bar.Handle || hit == bar.Handle;
     }
 
+    public static string CoveringClass(int x, int y)
+    {
+        var hit = NativeMethods.WindowFromPoint(new NativeMethods.POINT { X = x, Y = y });
+        return hit == IntPtr.Zero ? "nothing" : NativeMethods.ClassName(NativeMethods.GetAncestor(hit, NativeMethods.GA_ROOT));
+    }
+
     public (TaskbarItem? Item, IReadOnlyList<TaskbarItem> Siblings) ItemAt(Taskbar bar, int x, int y)
     {
         var now = Clock.Now;

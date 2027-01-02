@@ -1,5 +1,28 @@
 namespace AppHiLite.Windows;
 
+/// <summary>The last few hover outcomes, kept in memory for the diagnostic report.</summary>
+internal static class HoverHistory
+{
+    private static readonly Queue<string> Entries = new();
+    private static string? last;
+
+    public static void Note(string entry)
+    {
+        lock (Entries)
+        {
+            if (entry == last) return;
+            last = entry;
+            Entries.Enqueue($"{DateTime.Now:HH:mm:ss} {entry}");
+            if (Entries.Count > 20) Entries.Dequeue();
+        }
+    }
+
+    public static string[] Snapshot()
+    {
+        lock (Entries) return [.. Entries];
+    }
+}
+
 internal sealed class HoverLookup(uint? selfPid = null) : IDisposable
 {
     private const double RefreshSeconds = 0.2;
@@ -15,12 +38,15 @@ internal sealed class HoverLookup(uint? selfPid = null) : IDisposable
         var (item, siblings) = Taskbar.ItemAt(bar, x, y);
         if (item == null)
         {
+            if (siblings.Count == 0) HoverHistory.Note("No app buttons found on the taskbar");
             lastKey = null;
             return null;
         }
         if (item.Key == lastKey && Clock.Now < refreshAt) return new Highlight(item, lastWindows);
 
-        var (_, visible) = Resolve(item, siblings, Windows.Snapshot(), MonitorCatalog.Capture());
+        var (match, visible) = Resolve(item, siblings, Windows.Snapshot(), MonitorCatalog.Capture());
+        HoverHistory.Note($"{item.Key} -> {match.Kind}, {match.Windows.Count} matched, {visible.Count} outlined " +
+                          string.Join(" ", visible.Select(w => w.Bounds.ToString())));
         lastWindows = visible.Select(w => new OutlineTarget(w.Bounds, w.SquareCorners)).ToList();
         lastKey = item.Key;
         refreshAt = Clock.Now + RefreshSeconds;
@@ -161,7 +187,11 @@ internal sealed class HoverMonitor : IDisposable
             nextPoll = now < trackUntil ? now + 0.03 : now + 0.2;
             var bar = taskbars[index];
             if (TaskbarReader.IsExposed(bar, mouse.X, mouse.Y)) BeginLookup(bar, mouse.X, mouse.Y);
-            else Clear();
+            else
+            {
+                HoverHistory.Note($"Taskbar covered at ({mouse.X},{mouse.Y}) by {TaskbarReader.CoveringClass(mouse.X, mouse.Y)}");
+                Clear();
+            }
         }
 
         if (session.Visible != null && now >= nextFrame) Draw(now);

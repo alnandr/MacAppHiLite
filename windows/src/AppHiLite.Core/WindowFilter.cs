@@ -32,6 +32,8 @@ public static class WindowFilter
         "GDI+ Hook Window Class"
     };
 
+    public static bool IsExcludedClass(string className) => ExcludedClasses.Contains(className);
+
     /// <summary>
     /// A window that belongs to an app's taskbar group, including minimized windows and
     /// windows on other desktops. Matching considers these so a button whose windows are

@@ -28,7 +28,7 @@ internal static class Diagnostics
         foreach (var w in snapshot)
         {
             var state = w.Minimized ? "minimized" : w.Cloaked ? "cloaked" : !w.OnCurrentDesktop ? "other desktop" :
-                w.Maximized ? "maximized" : "visible";
+                w.Transparent ? "transparent" : w.Maximized ? "maximized" : "visible";
             text.AppendLine($"  0x{w.Handle:X} {w.ClassName} {state} {w.Bounds} exe={Path.GetFileName(w.ExecutablePath ?? "?")} " +
                             $"id={w.AppUserModelId ?? "-"}{(w.AppIdAuthoritative ? "" : " (fallback)")}" +
                             (w.RootOwner != 0 ? $" owner=0x{w.RootOwner:X}" : ""));
@@ -47,6 +47,8 @@ internal static class Diagnostics
                 text.AppendLine($"  {item.Frame} {item.AutomationId} \"{label}\" -> {match.Kind}: " +
                                 $"{match.Windows.Count} matched, {visible.Count} outlined " +
                                 string.Join(" ", match.Windows.Select(w => $"0x{w.Handle:X}")));
+                if (visible.Count == 0 && item.AppUserModelId != null)
+                    text.AppendLine($"      shortcut target: {lookup.Windows.ExecutableFor(item.AppUserModelId) ?? "-"}");
             }
             if (items.Count == 0)
             {
@@ -54,6 +56,15 @@ internal static class Diagnostics
                     text.AppendLine($"  unrecognized {other.Frame} class={other.ClassName} id={other.AutomationId}");
             }
         }
+        var history = HoverHistory.Snapshot();
+        if (history.Length > 0)
+        {
+            text.AppendLine().AppendLine("Recent hovers");
+            foreach (var entry in history) text.AppendLine("  " + entry);
+        }
+
+        text.AppendLine().AppendLine("All visible top-level windows");
+        foreach (var line in lookup.Windows.Inspect()) text.AppendLine(line);
         return text.ToString();
     }
 }

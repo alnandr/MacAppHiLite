@@ -1,11 +1,7 @@
 name: macOS
 
+# Manual trigger: hosted macOS runners have repeatedly been unavailable for this fork.
 on:
-  pull_request:
-    paths: [AppHiLite/**, Tests/**, AppHiLite.xcodeproj/**, .github/workflows/macos.yml]
-  push:
-    branches: [main]
-    paths: [AppHiLite/**, Tests/**, AppHiLite.xcodeproj/**, .github/workflows/macos.yml]
   workflow_dispatch:
 
 concurrency:

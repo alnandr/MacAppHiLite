@@ -83,15 +83,40 @@ public static class AppMatcher
             }
         }
 
-        // When the shell resolver supplied every ID and none matched, the app has no windows.
-        // Guessing by name is reserved for windows whose ID is unknown, unless no ID on this
-        // taskbar lines up at all, which would mean the two sources disagree.
-        var idsDisagree = primary.Count > 0 && claimedIds.Count > 0 &&
-                          !primary.Any(w => w.AppUserModelId != null && claimedIds.Contains(w.AppUserModelId));
-        var unknown = string.IsNullOrEmpty(appId) || idsDisagree
-            ? free
-            : free.Where(w => !w.AppIdAuthoritative).ToList();
+        var electron = TaskbarIdentity.ElectronAppName(appId);
+        if (electron != null)
+        {
+            var byElectron = UniqueGroup(free, w => HasAppName(w, electron));
+            if (byElectron != null) return new AppMatch(MatchKind.Name, byElectron);
+        }
+
+        // The taskbar and the resolver can disagree about one app's ID. Grok Bot, for example,
+        // can run as "electron.app.Grok Bot" while the taskbar files it under its shortcut's ID.
+        // When the button itself reports open windows, some unclaimed window must be that app.
+        if (!string.IsNullOrEmpty(appId) && TaskbarIdentity.ReportsRunningWindows(item.Name))
+        {
+            var label = TaskbarIdentity.NameCandidates(item.Name);
+            foreach (var candidate in label.Take(2))
+            {
+                var byName = UniqueGroup(free, w => HasAppName(w, candidate));
+                if (byName != null) return new AppMatch(MatchKind.Name, byName);
+            }
+        }
+
+        // Otherwise an unmatched resolved ID means the app has no windows, so guessing by name
+        // is reserved for windows whose ID is unknown.
+        var unknown = string.IsNullOrEmpty(appId) ? free : free.Where(w => !w.AppIdAuthoritative).ToList();
         return MatchByName(item.Name, unknown);
+    }
+
+    private static bool HasAppName(AppWindow w, string name) =>
+        Same(w.AppName, name) || Same(TaskbarIdentity.FileStem(w.ExecutablePath), name) ||
+        Same(TaskbarIdentity.ElectronAppName(w.AppUserModelId), name);
+
+    private static List<AppWindow>? UniqueGroup(List<AppWindow> candidates, Func<AppWindow, bool> rule)
+    {
+        var groups = candidates.Where(rule).Select(GroupKey).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+        return groups.Count == 1 ? candidates.Where(w => Same(GroupKey(w), groups[0])).ToList() : null;
     }
 
     private static AppMatch MatchByName(string name, List<AppWindow> candidates)
@@ -100,7 +125,7 @@ public static class AppMatcher
         var labels = TaskbarIdentity.NameCandidates(name);
         Func<AppWindow, string, bool>[] rules =
         [
-            (w, label) => Same(w.AppName, label) || Same(TaskbarIdentity.FileStem(w.ExecutablePath), label),
+            HasAppName,
             (w, label) => Same(w.Title, label),
             (w, label) => TitleSegments(w.Title).Any(segment => Same(segment, label))
         ];
