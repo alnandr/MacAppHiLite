@@ -1,199 +1,171 @@
-using System.Drawing;
-using System.Drawing.Imaging;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace AppHiLite.Windows;
 
-internal sealed class OverlayWindow : IDisposable
+/// <summary>A click-through, non-activating, per-pixel-alpha window above the taskbar.</summary>
+internal sealed unsafe class OverlayWindow : IDisposable
 {
-    private const string ClassName = "AppHiLiteOverlay";
-    private static bool classRegistered;
+    public const string ClassName = "AppHiLiteOverlay";
+    public const int ExStyle = NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOPMOST |
+                               NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW;
+
+    private static readonly NativeMethods.WndProc Proc = HandleMessage;
+    private static bool registered;
 
     private IntPtr hwnd;
-    private PixelRect lastBounds;
-    private OutlineStyle lastStyle;
-    private HighlightColor lastColor;
-    private bool lastReduceMotion;
-    private int lastPhaseBucket = -1;
-    private bool visible;
+    private readonly IntPtr dc;
+    private IntPtr bitmap, previous, bits;
+    private int width, height;
+    private GlowRenderer? renderer;
+    private OutlineLayout layout;
+    private HighlightColor color;
+    private bool drawnSteady;
+
+    public bool Visible { get; private set; }
+    public IntPtr Handle => hwnd;
 
     public OverlayWindow()
     {
-        EnsureClass();
-        hwnd = NativeMethods.CreateWindowEx(
-            NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOPMOST |
-            NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW,
-            ClassName, "", NativeMethods.WS_POPUP,
-            0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, NativeMethods.GetModuleHandle(null), IntPtr.Zero);
+        Register();
+        hwnd = NativeMethods.CreateWindowExW(ExStyle, ClassName, "", NativeMethods.WS_POPUP,
+            0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, NativeMethods.GetModuleHandleW(null), IntPtr.Zero);
+        if (hwnd == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        dc = NativeMethods.CreateCompatibleDC(IntPtr.Zero);
     }
 
-    public void Show(PixelRect target, OutlineStyle style, HighlightColor color, uint dpi,
-                     double pulseStart, bool reduceMotion)
+    public void Show(OutlineLayout next, HighlightColor nextColor, float phase, bool steady)
     {
-        if (hwnd == IntPtr.Zero || target.IsEmpty) return;
-
-        var icon = style != OutlineStyle.Window;
-        var reach = icon ? DpiMath.IconGlowReachPx(dpi, target.Width) : DpiMath.WindowGlowReachPx(dpi);
-        var padding = Math.Max(reach, DpiMath.DipToPx(16, dpi));
-        var stroke = icon ? DpiMath.IconStrokePx(dpi, target.Width) : DpiMath.WindowStrokePx(dpi);
-        var outer = DpiMath.OverlayBounds(target, padding);
-        var phase = reduceMotion ? 0f : (float)(((Now() - pulseStart) % GlowRenderer.PulseSeconds) / GlowRenderer.PulseSeconds);
-        var bucket = reduceMotion ? 0 : (int)(phase * 30);
-
-        if (visible && outer.Equals(lastBounds) && style == lastStyle && color == lastColor &&
-            reduceMotion == lastReduceMotion && bucket == lastPhaseBucket)
+        if (next.IsEmpty)
         {
-            NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            Hide();
+            return;
+        }
+        steady |= next.Style == OutlineStyle.FaintIcon;
+        var changed = renderer == null || next != layout || nextColor != color;
+        if (changed)
+        {
+            layout = next;
+            color = nextColor;
+            Allocate(next.Surface.Width, next.Surface.Height);
+            Pixels.Clear();
+            renderer = new GlowRenderer(next, nextColor);
+        }
+        else if (Visible && steady && drawnSteady)
+        {
             return;
         }
 
-        lastBounds = outer;
-        lastStyle = style;
-        lastColor = color;
-        lastReduceMotion = reduceMotion;
-        lastPhaseBucket = bucket;
-
-        var local = new RectangleF(padding, padding, target.Width, target.Height);
-        // Keep the solid stroke inside a maximized window so it stays visible at the screen edge.
-        if (!icon)
+        drawnSteady = steady;
+        NativeMethods.GdiFlush();
+        renderer!.Render(Pixels, phase, steady);
+        Present();
+        if (!Visible)
         {
-            var inset = stroke / 2f + 1;
-            local.Inflate(-inset, -inset);
+            Visible = true;
+            Raise(NativeMethods.SWP_SHOWWINDOW);
         }
+    }
 
-        using var bitmap = GlowRenderer.Render(outer.Width, outer.Height, local, style,
-            HighlightPalette.For(color), stroke, reach, phase, reduceMotion);
-        Present(bitmap, outer);
-        visible = true;
+    public void Raise(uint extra = 0)
+    {
+        if (!Visible) return;
+        NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE |
+            NativeMethods.SWP_NOOWNERZORDER | extra);
+    }
+
+    /// <summary>True when another app's window sits above this overlay.</summary>
+    public bool IsCovered()
+    {
+        var above = NativeMethods.GetWindow(hwnd, NativeMethods.GW_HWNDPREV);
+        for (var i = 0; above != IntPtr.Zero && i < 64; i++)
+        {
+            if (NativeMethods.IsWindowVisible(above) && NativeMethods.ClassName(above) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+                return true;
+            above = NativeMethods.GetWindow(above, NativeMethods.GW_HWNDPREV);
+        }
+        return false;
     }
 
     public void Hide()
     {
-        if (hwnd == IntPtr.Zero || !visible) return;
+        if (!Visible) return;
         NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
-        visible = false;
-        lastPhaseBucket = -1;
+        Visible = false;
+        // A full-screen surface is about 20 MB, so give it back between hovers.
+        FreeSurface();
+        renderer = null;
     }
 
     public void Dispose()
     {
         if (hwnd == IntPtr.Zero) return;
+        FreeSurface();
+        NativeMethods.DeleteDC(dc);
         NativeMethods.DestroyWindow(hwnd);
         hwnd = IntPtr.Zero;
+        Visible = false;
     }
 
-    private void Present(Bitmap bitmap, PixelRect outer)
+    private Span<uint> Pixels => new((void*)bits, width * height);
+
+    private void Allocate(int w, int h)
     {
-        var width = bitmap.Width;
-        var height = bitmap.Height;
-        var info = new BITMAPINFO
+        if (bitmap != IntPtr.Zero && w == width && h == height) return;
+        FreeSurface();
+        var info = new NativeMethods.BITMAPINFOHEADER
         {
-            bmiHeader = new BITMAPINFOHEADER
-            {
-                biSize = Marshal.SizeOf<BITMAPINFOHEADER>(),
-                biWidth = width,
-                biHeight = -height,
-                biPlanes = 1,
-                biBitCount = 32,
-                biCompression = 0
-            }
+            biSize = sizeof(NativeMethods.BITMAPINFOHEADER), biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32
         };
-
-        var screenDc = NativeMethods.GetDC(IntPtr.Zero);
-        var memDc = NativeMethods.CreateCompatibleDC(screenDc);
-        var dib = CreateDIBSection(memDc, ref info, 0, out var bits, IntPtr.Zero, 0);
-        var old = NativeMethods.SelectObject(memDc, dib);
-        var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-        try
-        {
-            var bytes = Math.Abs(data.Stride) * height;
-            var buffer = new byte[bytes];
-            Marshal.Copy(data.Scan0, buffer, 0, bytes);
-            Marshal.Copy(buffer, 0, bits, bytes);
-
-            var dst = new NativeMethods.POINT { X = outer.Left, Y = outer.Top };
-            var size = new NativeMethods.SIZE { Width = width, Height = height };
-            var src = new NativeMethods.POINT();
-            var blend = new NativeMethods.BLENDFUNCTION
-            {
-                BlendOp = NativeMethods.AC_SRC_OVER,
-                SourceConstantAlpha = 255,
-                AlphaFormat = NativeMethods.AC_SRC_ALPHA
-            };
-            NativeMethods.UpdateLayeredWindow(hwnd, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend,
-                NativeMethods.ULW_ALPHA);
-            NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, outer.Left, outer.Top, width, height,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-        }
-        finally
-        {
-            bitmap.UnlockBits(data);
-            NativeMethods.SelectObject(memDc, old);
-            NativeMethods.DeleteObject(dib);
-            NativeMethods.DeleteDC(memDc);
-            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
-        }
+        bitmap = NativeMethods.CreateDIBSection(dc, ref info, 0, out bits, IntPtr.Zero, 0);
+        if (bitmap == IntPtr.Zero) throw new Win32Exception("Could not allocate the overlay surface.");
+        previous = NativeMethods.SelectObject(dc, bitmap);
+        width = w;
+        height = h;
     }
 
-    private static double Now() => Environment.TickCount64 / 1000.0;
-
-    private static void EnsureClass()
+    private void FreeSurface()
     {
-        if (classRegistered) return;
-        var wc = new WNDCLASS
+        if (bitmap == IntPtr.Zero) return;
+        NativeMethods.SelectObject(dc, previous);
+        NativeMethods.DeleteObject(bitmap);
+        bitmap = bits = IntPtr.Zero;
+        width = height = 0;
+    }
+
+    private void Present()
+    {
+        var dst = new NativeMethods.POINT { X = layout.Surface.Left, Y = layout.Surface.Top };
+        var size = new NativeMethods.SIZE { Width = width, Height = height };
+        var src = new NativeMethods.POINT();
+        var blend = new NativeMethods.BLENDFUNCTION
         {
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(WndProc),
-            hInstance = NativeMethods.GetModuleHandle(null),
+            BlendOp = NativeMethods.AC_SRC_OVER, SourceConstantAlpha = 255, AlphaFormat = NativeMethods.AC_SRC_ALPHA
+        };
+        if (!NativeMethods.UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, dc, ref src, 0, ref blend, NativeMethods.ULW_ALPHA))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    private static void Register()
+    {
+        if (registered) return;
+        var wc = new NativeMethods.WNDCLASSEX
+        {
+            cbSize = Marshal.SizeOf<NativeMethods.WNDCLASSEX>(),
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(Proc),
+            hInstance = NativeMethods.GetModuleHandleW(null),
             lpszClassName = ClassName
         };
-        RegisterClass(ref wc);
-        classRegistered = true;
-        GC.KeepAlive(WndProc);
+        if (NativeMethods.RegisterClassExW(ref wc) == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        registered = true;
     }
 
-    private static readonly WndProcDelegate WndProc = (hwnd, msg, wParam, lParam) =>
-        DefWindowProc(hwnd, msg, wParam, lParam);
-
-    private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WNDCLASS
+    private static IntPtr HandleMessage(IntPtr h, uint msg, IntPtr w, IntPtr l) => msg switch
     {
-        public uint style;
-        public IntPtr lpfnWndProc;
-        public int cbClsExtra;
-        public int cbWndExtra;
-        public IntPtr hInstance;
-        public IntPtr hIcon;
-        public IntPtr hCursor;
-        public IntPtr hbrBackground;
-        public string? lpszMenuName;
-        public string lpszClassName;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFOHEADER
-    {
-        public int biSize, biWidth, biHeight;
-        public short biPlanes, biBitCount;
-        public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFO
-    {
-        public BITMAPINFOHEADER bmiHeader;
-        public int bmiColors;
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern ushort RegisterClass(ref WNDCLASS lpWndClass);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits,
-        IntPtr hSection, uint offset);
+        NativeMethods.WM_NCHITTEST => new IntPtr(-1),    // HTTRANSPARENT
+        NativeMethods.WM_MOUSEACTIVATE => new IntPtr(3), // MA_NOACTIVATE
+        NativeMethods.WM_DPICHANGED => IntPtr.Zero,      // Geometry is already in physical pixels.
+        _ => NativeMethods.DefWindowProcW(h, msg, w, l)
+    };
 }

@@ -1,4 +1,3 @@
-using AppHiLite;
 using Xunit;
 
 namespace AppHiLite.Core.Tests;
@@ -8,108 +7,178 @@ public class TaskbarAndMatcherTests
     [Fact]
     public void ParsesWindows11AutomationIds()
     {
-        Assert.True(TaskbarIdentity.TryParseAutomationId("Appid: Microsoft.Windows.Explorer", out var explorer, out var hwnd));
-        Assert.Equal("Microsoft.Windows.Explorer", explorer);
-        Assert.Equal(0, hwnd);
-
-        Assert.True(TaskbarIdentity.TryParseAutomationId("Window: 0x1f114a", out var aumid, out hwnd));
-        Assert.Null(aumid);
-        Assert.Equal(0x1f114a, hwnd);
+        Assert.Equal("Microsoft.Windows.Explorer", Button("Appid: Microsoft.Windows.Explorer").AppUserModelId);
+        Assert.Equal(0x1f114a, Button("Window: 0x1f114a").WindowHandle);
+        Assert.Equal(460520, Button("Window: 460520").WindowHandle);
+        Assert.Equal("Chrome", Button("Chrome").AppUserModelId);
+        Assert.False(TaskbarIdentity.TryParseAutomationId("Window: nope", out _, out _));
+        Assert.False(TaskbarIdentity.TryParseAutomationId("Appid: ", out _, out _));
     }
 
     [Fact]
     public void RecognizesAppButtonsAndIgnoresSystemButtons()
     {
-        Assert.True(TaskbarIdentity.IsAppButton("Taskbar.TaskListButtonAutomationPeer",
-            "Appid: Chrome", "Google Chrome - 2 running windows"));
-        Assert.False(TaskbarIdentity.IsAppButton("ToggleButton", "StartButton", "Start"));
-        Assert.True(TaskbarIdentity.IsSystemButton("SearchButton", "Search"));
-        Assert.Equal("File Explorer", TaskbarIdentity.DisplayName("File Explorer - 2 running windows pinned"));
-        Assert.Equal("Notepad", TaskbarIdentity.DisplayName("Notepad - 1 running window"));
+        Assert.True(TaskbarIdentity.IsAppButton(TaskbarIdentity.ButtonClass, "Appid: Chrome"));
+        Assert.True(TaskbarIdentity.IsAppButton("FutureClass", "Appid: Chrome"));
+        Assert.False(TaskbarIdentity.IsAppButton("ToggleButton", "StartButton"));
+        Assert.False(TaskbarIdentity.IsAppButton("SystemTray.NormalButton", "SystemTrayIcon"));
+    }
+
+    [Theory]
+    [InlineData("File Explorer - 2 running windows pinned", "File Explorer")]
+    [InlineData("Notepad - 1 running window", "Notepad")]
+    [InlineData("Profile 6 - Edge - 2 running windows", "Profile 6 - Edge")]
+    [InlineData("Calculator pinned", "Calculator")]
+    [InlineData("Calculator", "Calculator")]
+    public void StripsStatusFromLabels(string raw, string expected) =>
+        Assert.Equal(expected, TaskbarIdentity.DisplayName(raw));
+
+    [Fact]
+    public void KeyIgnoresLabelChanges() =>
+        Assert.Equal(Button("Appid: Chrome", "Chrome - 1 running window").Key, Button("Appid: Chrome", "Chrome - 2 running windows").Key);
+
+    [Fact]
+    public void MatchesByAppIdWithoutMergingOtherGroupsInTheSameProcess()
+    {
+        AppWindow[] windows =
+        [
+            App(1, 10, "Chrome", @"C:\Chrome\chrome.exe"),
+            App(2, 10, "chrome", @"C:\Chrome\chrome.exe"),
+            App(3, 10, "Chrome._crx_mail", @"C:\Chrome\chrome.exe"),
+            App(4, 10, null, null) with { RootOwner = 1 }
+        ];
+        var match = AppMatcher.Match(Button("Appid: Chrome"), windows);
+        Assert.Equal(MatchKind.AppId, match.Kind);
+        Assert.Equal([1L, 2, 4], match.Windows.Select(w => w.Handle));
     }
 
     [Fact]
-    public void MatchesByAumidAndExpandsSiblingWindows()
+    public void WindowHandleExpandsToTheSameApp()
     {
-        var item = new TaskbarItem
-        {
-            Name = "Google Chrome - 2 running windows",
-            AutomationId = "Appid: Chrome",
-            AppUserModelId = "Chrome",
-            Frame = PixelRect.FromSize(800, 1392, 44, 48)
-        };
-        var windows = new[]
-        {
-            App(1, 10, "Chrome", @"C:\Chrome\chrome.exe", 100),
-            App(2, 11, "Chrome", @"C:\Chrome\chrome.exe", 900),
-            App(3, 12, "Microsoft.Windows.Explorer", @"C:\Windows\explorer.exe", 200)
-        };
-        var matched = AppMatcher.Match(item, windows);
-        Assert.Equal(new long[] { 1, 2 }, matched.Select(window => window.Handle));
+        AppWindow[] windows =
+        [
+            App(0x2a, 20, null, @"C:\Apps\notepad.exe"),
+            App(0x2b, 21, null, @"C:\Apps\notepad.exe"),
+            App(0x2c, 22, null, @"C:\Apps\other.exe")
+        ];
+        Assert.Equal(2, AppMatcher.Match(Button("Window: 0x2a"), windows).Windows.Count);
+        Assert.Equal(MatchKind.None, AppMatcher.Match(Button("Window: 0x99", "notepad"), windows).Kind);
     }
 
     [Fact]
-    public void MatchesByWindowHandleThenAppIdentity()
+    public void FileExplorerFallsBackToItsWindowClass()
     {
-        var item = new TaskbarItem
-        {
-            Name = "Untitled - Notepad - 1 running window",
-            AutomationId = "Window: 0x2a",
-            WindowHandle = 0x2a,
-            Frame = PixelRect.FromSize(100, 1392, 44, 48)
-        };
-        var windows = new[]
-        {
-            App(0x2a, 20, null, @"C:\Windows\notepad.exe", 40),
-            App(0x2b, 20, null, @"C:\Windows\notepad.exe", 400)
-        };
-        Assert.Equal(2, AppMatcher.Match(item, windows).Count);
+        AppWindow[] windows =
+        [
+            App(1, 5, null, @"C:\Windows\explorer.exe") with { ClassName = "CabinetWClass" },
+            App(2, 5, null, @"C:\Windows\explorer.exe") with { ClassName = "CabinetWClass" },
+            App(3, 5, null, @"C:\Windows\explorer.exe") with { ClassName = "OperationStatusWindow" }
+        ];
+        var match = AppMatcher.Match(Button("Appid: Microsoft.Windows.Explorer", "File Explorer - 2 running windows"), windows);
+        Assert.Equal([1L, 2], match.Windows.Select(w => w.Handle));
+    }
+
+    [Fact]
+    public void PathStyleIdsResolveThroughKnownFolders()
+    {
+        const string id = @"{6D809377-6AF0-444B-8957-A3773F02200E}\Vendor\tool.exe";
+        string? Resolve(string appId) => TaskbarIdentity.PathFromAppId(appId, _ => @"C:\Program Files");
+        Assert.Equal(@"C:\Program Files\Vendor\tool.exe", Resolve(id));
+        Assert.Equal(@"D:\tool.exe", Resolve(@"D:\tool.exe"));
+        Assert.Null(Resolve("MSEdge"));
+
+        var match = AppMatcher.Match(Button("Appid: " + id), [App(1, 5, null, @"c:\program files\vendor\tool.exe")], null, Resolve);
+        Assert.Equal(MatchKind.ExecutablePath, match.Kind);
+    }
+
+    [Fact]
+    public void PathFallbackLeavesClaimedWindowsAlone()
+    {
+        var browser = Button("Appid: Chrome");
+        var webApp = Button("Appid: Chrome._crx_mail");
+        AppWindow[] windows = [App(1, 5, "Chrome", @"C:\chrome.exe")];
+        Assert.Empty(AppMatcher.Match(webApp, windows, [browser, webApp], _ => @"C:\chrome.exe").Windows);
+    }
+
+    [Fact]
+    public void SharedUwpHostDoesNotMergeApps()
+    {
+        const string host = @"C:\Windows\System32\ApplicationFrameHost.exe";
+        AppWindow[] windows =
+        [
+            App(1, 7, null, host) with { AlternateHandle = 11 },
+            App(2, 7, null, host)
+        ];
+        Assert.Equal(1, Assert.Single(AppMatcher.Match(Button("Window: 0xb"), windows).Windows).Handle);
     }
 
     [Fact]
     public void NameFallbackRequiresAUniqueApp()
     {
-        var item = new TaskbarItem { Name = "Test", Frame = PixelRect.FromSize(0, 0, 44, 48) };
-        var unique = new[] { App(1, 4, null, @"C:\Apps\Test.exe", 10) };
-        Assert.Single(AppMatcher.Match(item, unique));
+        var item = Button("", "Test");
+        Assert.Single(AppMatcher.Match(item, [App(1, 4, null, @"C:\Apps\Test.exe")]).Windows);
+        Assert.Empty(AppMatcher.Match(item, [App(1, 4, "One", @"C:\Apps\Test.exe"), App(2, 5, "Two", @"C:\Other\Test.exe")]).Windows);
 
-        var ambiguous = new[]
-        {
-            App(1, 4, "One", @"C:\Apps\Test.exe", 10),
-            App(2, 5, "Two", @"C:\Other\Test.exe", 80)
-        };
-        Assert.Empty(AppMatcher.Match(item, ambiguous));
+        var titled = App(3, 6, null, @"C:\Apps\code.exe") with { Title = "main.cs - Visual Studio Code" };
+        Assert.Equal(MatchKind.Name, AppMatcher.Match(Button("", "Visual Studio Code - 1 running window"), [titled]).Kind);
+        Assert.Empty(AppMatcher.Match(Button("", "Studio"), [titled]).Windows);
     }
 
     [Fact]
-    public void NearTaskbarCoversUltrawideAndSecondaryBars()
+    public void ResolvedIdsAreTrustedOverNames()
     {
-        var monitors = new[] { PixelRect.FromSize(0, 0, 3440, 1440), PixelRect.FromSize(3440, 180, 1920, 1080) };
-        var taskbars = new[] { PixelRect.FromSize(0, 1392, 3440, 48), PixelRect.FromSize(3440, 1212, 1920, 48) };
-        Assert.True(Geometry.NearTaskbar(1720, 1410, taskbars, monitors, autoHide: false));
-        Assert.True(Geometry.NearTaskbar(4000, 1230, taskbars, monitors, autoHide: false));
-        Assert.False(Geometry.NearTaskbar(1720, 700, taskbars, monitors, autoHide: false));
-        Assert.True(Geometry.NearTaskbar(100, 1438, [], monitors, autoHide: true));
+        var item = Button("Appid: Pinned.App", "Notes pinned");
+        var other = Button("Appid: Other");
+        AppWindow[] windows =
+        [
+            App(1, 4, "Other", @"C:\other.exe") with { AppIdAuthoritative = true },
+            App(2, 5, "Something", @"C:\Notes.exe") with { AppIdAuthoritative = true }
+        ];
+        Assert.Empty(AppMatcher.Match(item, windows, [item, other]).Windows);
     }
 
     [Fact]
-    public void IconFrameSitsInsideTaskbarButton()
+    public void FindsTheTaskbarUnderThePointer()
     {
-        var button = PixelRect.FromSize(800, 1392, 44, 48);
+        PixelRect[] bars = [PixelRect.FromSize(0, 1392, 3440, 48), PixelRect.FromSize(3440, 1212, 1920, 48)];
+        Assert.Equal(0, Geometry.TaskbarAt(1720, 1439, bars));
+        Assert.Equal(1, Geometry.TaskbarAt(4000, 1230, bars));
+        Assert.Equal(-1, Geometry.TaskbarAt(1720, 700, bars));
+    }
+
+    [Theory]
+    [InlineData(44, 48, 96u)]
+    [InlineData(66, 72, 144u)]
+    [InlineData(88, 96, 192u)]
+    public void IconFrameIsCenteredInTheButton(int w, int h, uint dpi)
+    {
+        var button = PixelRect.FromSize(800, 1000, w, h);
+        var icon = Geometry.IconFrame(button, dpi);
+        Assert.Equal(DpiMath.DipToPx(40, dpi), icon.Width);
+        Assert.Equal(icon.Width, icon.Height);
+        Assert.True(button.Contains(icon));
+        Assert.Equal(button.MidX, icon.MidX);
+    }
+
+    [Fact]
+    public void LabelledButtonsGetAWideFrame()
+    {
+        var button = PixelRect.FromSize(800, 1392, 180, 48);
         var icon = Geometry.IconFrame(button);
-        Assert.True(icon.Width == icon.Height);
-        Assert.True(icon.Left >= button.Left && icon.Right <= button.Right);
-        Assert.True(icon.Top >= button.Top && icon.Bottom <= button.Bottom);
+        Assert.True(button.Contains(icon));
+        Assert.True(icon.Width > 160);
     }
 
-    private static AppWindow App(long handle, uint pid, string? aumid, string exe, int x) => new()
+    private static TaskbarItem Button(string id, string name = "App") =>
+        TaskbarItem.Create(name, id, TaskbarIdentity.ButtonClass, PixelRect.FromSize(800, 1392, 44, 48));
+
+    private static AppWindow App(long handle, uint pid, string? id, string? exe) => new()
     {
         Handle = handle,
         ProcessId = pid,
         Visible = true,
-        AppUserModelId = aumid,
+        AppUserModelId = id,
         ExecutablePath = exe,
-        Title = Path.GetFileNameWithoutExtension(exe),
-        FrameBounds = PixelRect.FromSize(x, 40, 500, 300)
+        FrameBounds = PixelRect.FromSize((int)handle * 10, 40, 500, 300)
     };
 }

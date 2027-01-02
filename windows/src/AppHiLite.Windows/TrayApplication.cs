@@ -1,4 +1,5 @@
-using System.Drawing;
+using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 
 namespace AppHiLite.Windows;
@@ -6,89 +7,101 @@ namespace AppHiLite.Windows;
 internal sealed class TrayApplication : ApplicationContext
 {
     private readonly NotifyIcon tray;
-    private readonly HoverMonitor monitor = new();
-    private readonly SettingsStore settings = new();
-    private readonly ToolStripMenuItem toggle;
-    private readonly ToolStripMenuItem red;
-    private readonly ToolStripMenuItem blue;
-    private readonly HiddenHost host;
+    private readonly Icon icon;
+    private readonly ContextMenuStrip menu = new();
+    private readonly HoverMonitor monitor;
+    private readonly MessageWindow host;
+    private readonly ToolStripMenuItem toggle, steady;
+    private readonly Dictionary<HighlightColor, ToolStripMenuItem> colors = [];
+    private Settings settings;
 
-    public TrayApplication()
+    public TrayApplication(bool interactive = true)
     {
-        monitor.Enabled = settings.Enabled;
-        monitor.Color = settings.Color;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var firstRun = !SettingsStore.Exists;
+        settings = interactive ? SettingsStore.Load() : new Settings();
+        monitor = new HoverMonitor();
 
-        toggle = new ToolStripMenuItem("Highlight on Hover", null, (_, _) => Toggle())
+        toggle = new ToolStripMenuItem("Highlight on Hover", null, (_, _) => Change(settings with { Enabled = !settings.Enabled }));
+        steady = new ToolStripMenuItem("Steady Glow (OLED)", null, (_, _) => Change(settings with { SteadyGlow = !settings.SteadyGlow }));
+        var colorMenu = new ToolStripMenuItem("Highlight Color");
+        foreach (var color in Enum.GetValues<HighlightColor>())
         {
-            Checked = settings.Enabled,
-            CheckOnClick = false
-        };
-        red = new ToolStripMenuItem("Red", null, (_, _) => SelectColor(HighlightColor.Red));
-        blue = new ToolStripMenuItem("Blue", null, (_, _) => SelectColor(HighlightColor.Blue));
-        var colors = new ToolStripMenuItem("Highlight Color");
-        colors.DropDownItems.Add(red);
-        colors.DropDownItems.Add(blue);
+            colors[color] = new ToolStripMenuItem(color.ToString(), null, (_, _) => Change(settings with { Color = color }));
+            colorMenu.DropDownItems.Add(colors[color]);
+        }
 
-        var menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("AppHiLite Beta 0.9") { Enabled = false });
         menu.Items.Add(toggle);
-        menu.Items.Add(colors);
+        menu.Items.Add(colorMenu);
+        menu.Items.Add(steady);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem("Quit AppHiLite", null, (_, _) => Quit()));
+        menu.Items.Add(new ToolStripMenuItem("Show Diagnostic Report", null, (_, _) => ShowReport()));
+        menu.Items.Add(new ToolStripMenuItem("Quit AppHiLite", null, (_, _) => ExitThread()));
+        menu.Opening += (_, _) => Refresh();
 
-        tray = new NotifyIcon
+        icon = LoadIcon();
+        tray = new NotifyIcon { Icon = icon, Text = "AppHiLite", ContextMenuStrip = menu, Visible = true };
+        tray.MouseUp += (_, e) =>
         {
-            Icon = LoadIcon(),
-            Text = "AppHiLite",
-            Visible = true,
-            ContextMenuStrip = menu
+            // NotifyIcon only opens its menu on right click.
+            if (e.Button == MouseButtons.Left)
+                typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(tray, null);
         };
 
-        host = new HiddenHost(this);
-        _ = host.Handle;
-        UpdateChecks();
-        if (settings.Enabled) monitor.Start();
+        host = new MessageWindow(monitor.Invalidate);
+        Refresh();
+        monitor.Apply(settings);
+
+        if (interactive && firstRun)
+        {
+            SettingsStore.Save(settings);
+            tray.ShowBalloonTip(5000, "AppHiLite is running",
+                "Rest the pointer on a taskbar icon to outline that app's windows. Find AppHiLite in the system tray.",
+                ToolTipIcon.None);
+        }
     }
 
-    internal void HandleSystemChange()
+    private void Change(Settings next)
     {
-        monitor.Stop();
-        if (settings.Enabled) monitor.Start();
+        settings = next;
+        SettingsStore.Save(settings);
+        monitor.Apply(settings);
+        Refresh();
     }
 
-    private void Toggle()
-    {
-        settings.Enabled = !settings.Enabled;
-        settings.Save();
-        monitor.Enabled = settings.Enabled;
-        if (settings.Enabled) monitor.Start();
-        else monitor.Stop();
-        UpdateChecks();
-    }
-
-    private void SelectColor(HighlightColor color)
-    {
-        settings.Color = color;
-        settings.Save();
-        monitor.Color = color;
-        UpdateChecks();
-    }
-
-    private void UpdateChecks()
+    private void Refresh()
     {
         toggle.Checked = settings.Enabled;
-        red.Checked = settings.Color == HighlightColor.Red;
-        blue.Checked = settings.Color == HighlightColor.Blue;
+        foreach (var (color, item) in colors) item.Checked = color == settings.Color;
+        var systemOff = !MonitorCatalog.AnimationsEnabled();
+        steady.Checked = settings.ReduceMotion(!systemOff);
+        steady.Enabled = !systemOff;
+        steady.Text = systemOff ? "Steady Glow (Windows animations are off)" : "Steady Glow (OLED)";
         tray.Text = settings.Enabled ? "AppHiLite" : "AppHiLite paused";
     }
 
-    private void Quit()
+    private async void ShowReport()
+    {
+        try
+        {
+            var report = await monitor.Diagnose();
+            Directory.CreateDirectory(SettingsStore.Folder);
+            var path = Path.Combine(SettingsStore.Folder, "diagnostics.txt");
+            File.WriteAllText(path, report);
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception e)
+        {
+            Log.Error("Diagnostics", e);
+            MessageBox.Show($"Could not create the report. Details are in {Log.FilePath}", "AppHiLite");
+        }
+    }
+
+    protected override void ExitThreadCore()
     {
         tray.Visible = false;
-        monitor.Dispose();
-        tray.Dispose();
-        host.Close();
-        ExitThread();
+        base.ExitThreadCore();
     }
 
     protected override void Dispose(bool disposing)
@@ -96,60 +109,37 @@ internal sealed class TrayApplication : ApplicationContext
         if (disposing)
         {
             monitor.Dispose();
+            host.DestroyHandle();
             tray.Dispose();
-            host.Dispose();
+            menu.Dispose();
+            icon.Dispose();
         }
         base.Dispose(disposing);
     }
 
-    private static Icon LoadIcon()
+    internal static Icon LoadIcon()
     {
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream("AppHiLite.Windows.app_icon.png")
-                           ?? assembly.GetManifestResourceStream("AppHiLite.Windows.app-icon.png");
-        if (stream == null) return SystemIcons.Application;
-        using var bitmap = new Bitmap(stream);
-        var handle = bitmap.GetHicon();
-        try
-        {
-            using var icon = Icon.FromHandle(handle);
-            return (Icon)icon.Clone();
-        }
-        finally
-        {
-            NativeMethods.DestroyIcon(handle);
-        }
+        using var stream = typeof(TrayApplication).Assembly.GetManifestResourceStream("AppHiLite.ico")!;
+        return new Icon(stream, SystemInformation.SmallIconSize);
     }
 
-    private sealed class HiddenHost : Form
+    /// <summary>Hidden top-level window that receives display and power broadcasts.</summary>
+    private sealed class MessageWindow : NativeWindow
     {
-        private readonly TrayApplication app;
+        private readonly Action changed;
 
-        public HiddenHost(TrayApplication app)
+        public MessageWindow(Action changed)
         {
-            this.app = app;
-            ShowInTaskbar = false;
-            FormBorderStyle = FormBorderStyle.FixedToolWindow;
-            StartPosition = FormStartPosition.Manual;
-            Location = new Point(-32000, -32000);
-            Size = new Size(0, 0);
-            Opacity = 0;
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
-                return cp;
-            }
+            this.changed = changed;
+            CreateHandle(new CreateParams { ExStyle = NativeMethods.WS_EX_TOOLWINDOW, Caption = "AppHiLite" });
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg is NativeMethods.WM_SETTINGCHANGE or NativeMethods.WM_DISPLAYCHANGE or NativeMethods.WM_DPICHANGED)
-                app.HandleSystemChange();
+            const int resumeAutomatic = 0x12;
+            if (m.Msg == NativeMethods.WM_DISPLAYCHANGE ||
+                (m.Msg == NativeMethods.WM_POWERBROADCAST && m.WParam.ToInt32() == resumeAutomatic))
+                changed();
             base.WndProc(ref m);
         }
     }

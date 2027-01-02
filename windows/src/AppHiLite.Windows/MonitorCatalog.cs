@@ -2,27 +2,26 @@ using System.Runtime.InteropServices;
 
 namespace AppHiLite.Windows;
 
-internal sealed class MonitorCatalog
+internal static class MonitorCatalog
 {
-    public List<PixelRect> Bounds { get; } = [];
-    public List<uint> Dpis { get; } = [];
-
-    public static MonitorCatalog Capture()
+    public static IReadOnlyList<MonitorInfo> Capture()
     {
-        var catalog = new MonitorCatalog();
-        NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr monitor, IntPtr _, ref NativeMethods.RECT _, IntPtr _) =>
+        var monitors = new List<MonitorInfo>();
+        NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (monitor, _, _, _) =>
         {
             var info = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
-            if (!NativeMethods.GetMonitorInfo(monitor, ref info)) return true;
-            catalog.Bounds.Add(info.rcMonitor.ToPixelRect());
-            uint dpi = DpiMath.DefaultDpi;
-            if (NativeMethods.GetDpiForMonitor(monitor, NativeMethods.MDT_EFFECTIVE_DPI, out var dpiX, out _) == 0 && dpiX != 0)
-                dpi = dpiX;
-            catalog.Dpis.Add(dpi);
+            if (!NativeMethods.GetMonitorInfoW(monitor, ref info)) return true;
+            var dpi = NativeMethods.GetDpiForMonitor(monitor, 0, out var x, out _) == 0 && x != 0 ? x : DpiMath.DefaultDpi;
+            monitors.Add(new MonitorInfo(info.rcMonitor.ToPixelRect(), info.rcWork.ToPixelRect(), dpi));
             return true;
         }, IntPtr.Zero);
-        return catalog;
+        return monitors;
     }
 
-    public uint DpiFor(PixelRect window) => DpiMath.DpiForWindow(window, Bounds, Dpis);
+    /// <summary>Settings → Accessibility → Visual effects → Animation effects.</summary>
+    public static bool AnimationsEnabled()
+    {
+        var enabled = 1;
+        return !NativeMethods.SystemParametersInfoW(NativeMethods.SPI_GETCLIENTAREAANIMATION, 0, ref enabled, 0) || enabled != 0;
+    }
 }

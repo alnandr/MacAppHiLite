@@ -1,177 +1,182 @@
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace AppHiLite.Windows;
 
-internal sealed class WindowEnumerator
+/// <summary>Lists app windows with their taskbar identity. Confined to one STA thread.</summary>
+internal sealed class WindowEnumerator : IDisposable
 {
-    private readonly uint selfPid = (uint)Environment.ProcessId;
-    private IVirtualDesktopManager? desktops;
+    private const double IdentityLifetime = 10;
+    private const string FrameClass = "ApplicationFrameWindow";
 
-    public WindowEnumerator()
+    private readonly AppResolver resolver = new();
+    private readonly IVirtualDesktopManager? desktops;
+    private readonly uint selfPid;
+    private readonly Dictionary<IntPtr, Identity> identities = [];
+    private readonly Dictionary<string, string?> descriptions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> targets = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record Identity(uint Pid, uint AppPid, long Alternate, string? AppId, bool Authoritative,
+        string? Path, string? Name, double ReadAt);
+
+    public WindowEnumerator(uint? selfPid = null)
     {
+        this.selfPid = selfPid ?? (uint)Environment.ProcessId;
         try
         {
             var type = Type.GetTypeFromCLSID(new Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A"));
-            if (type != null) desktops = (IVirtualDesktopManager?)Activator.CreateInstance(type);
+            if (type != null) desktops = Activator.CreateInstance(type) as IVirtualDesktopManager;
         }
-        catch (COMException)
-        {
-            desktops = null;
-        }
+        catch (COMException e) { Log.Error("Virtual desktop manager", e); }
     }
 
-    public List<AppWindow> Snapshot(MonitorCatalog monitors)
+    public uint SelfPid => selfPid;
+    public bool ResolverAvailable => resolver.Available;
+    public int ResolverResult => resolver.CreateResult;
+    public bool DesktopsAvailable => desktops != null;
+
+    public string? ExecutableFor(string appId)
     {
-        var windows = new List<AppWindow>();
+        if (!targets.TryGetValue(appId, out var path)) targets[appId] = path = AppResolver.ExecutableFor(appId);
+        return path;
+    }
+
+    public List<AppWindow> Snapshot()
+    {
+        var handles = new List<IntPtr>();
         NativeMethods.EnumWindows((hwnd, _) =>
         {
-            var window = Read(hwnd, monitors);
-            if (window != null) windows.Add(window);
+            if (NativeMethods.IsWindowVisible(hwnd)) handles.Add(hwnd);
             return true;
         }, IntPtr.Zero);
+
+        var now = Clock.Now;
+        var windows = new List<AppWindow>();
+        var live = new HashSet<IntPtr>();
+        foreach (var hwnd in handles)
+        {
+            var window = Read(hwnd, now);
+            if (window == null) continue;
+            live.Add(hwnd);
+            windows.Add(window);
+        }
+        foreach (var stale in identities.Keys.Where(k => !live.Contains(k)).ToList()) identities.Remove(stale);
         return windows;
     }
 
-    private AppWindow? Read(IntPtr hwnd, MonitorCatalog monitors)
+    private AppWindow? Read(IntPtr hwnd, double now)
     {
         NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
-        if (pid == 0) return null;
-
-        if (!NativeMethods.GetWindowRect(hwnd, out var windowRect)) return null;
-        var frame = windowRect;
-        if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_EXTENDED_FRAME_BOUNDS,
-                out NativeMethods.RECT dwm, Marshal.SizeOf<NativeMethods.RECT>()) == 0)
-        {
-            frame = dwm;
-        }
-
-        var cloaked = false;
-        if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloak, sizeof(int)) == 0)
-            cloaked = cloak != 0;
-
-        var onDesktop = true;
-        if (desktops != null && desktops.IsWindowOnCurrentVirtualDesktop(hwnd, out var current) == 0)
-            onDesktop = current != 0;
+        if (pid == 0 || pid == selfPid) return null;
 
         var ex = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
-        var className = NativeMethods.ClassName(hwnd);
-        var identityHwnd = hwnd;
-        if (className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
-        {
-            var core = FindCoreWindow(hwnd);
-            if (core != IntPtr.Zero)
-            {
-                identityHwnd = core;
-                NativeMethods.GetWindowThreadProcessId(core, out pid);
-            }
-        }
+        var style = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE);
+        var appStyle = (ex & NativeMethods.WS_EX_APPWINDOW) != 0;
+        var layered = (ex & NativeMethods.WS_EX_LAYERED) != 0;
+        var owner = NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER);
+        var root = owner == IntPtr.Zero ? IntPtr.Zero : NativeMethods.GetAncestor(hwnd, NativeMethods.GA_ROOTOWNER);
+        // Some frameworks parent real windows to a hidden owner.
+        var owned = root != IntPtr.Zero && root != hwnd && NativeMethods.IsWindowVisible(root) && !appStyle;
 
-        var bounds = frame.ToPixelRect();
-        return new AppWindow
+        var window = new AppWindow
         {
             Handle = hwnd.ToInt64(),
             ProcessId = pid,
-            WindowRect = windowRect.ToPixelRect(),
-            FrameBounds = bounds,
-            Visible = NativeMethods.IsWindowVisible(hwnd),
-            Minimized = NativeMethods.IsIconic(hwnd),
+            Visible = true,
+            ClassName = NativeMethods.ClassName(hwnd),
+            ToolWindow = (ex & NativeMethods.WS_EX_TOOLWINDOW) != 0,
+            AppWindowStyle = appStyle,
+            Passive = (ex & NativeMethods.WS_EX_NOACTIVATE) != 0 || (layered && (ex & NativeMethods.WS_EX_TRANSPARENT) != 0),
+            HasOwner = owned,
+            HasCaption = (style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION,
+            RootOwner = owned ? root.ToInt64() : 0
+        };
+        if (!WindowFilter.IsAppWindow(window, selfPid)) return null;
+        if (!NativeMethods.GetWindowRect(hwnd, out var rect)) return null;
+
+        var minimized = NativeMethods.IsIconic(hwnd);
+        var cloaked = NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloak, sizeof(int)) == 0 && cloak != 0;
+        var onDesktop = desktops == null || desktops.IsWindowOnCurrentVirtualDesktop(hwnd, out var current) != 0 || current != 0;
+        var frame = NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_EXTENDED_FRAME_BOUNDS,
+            out NativeMethods.RECT dwm, 16) == 0 ? dwm.ToPixelRect() : rect.ToPixelRect();
+        var transparent = layered && NativeMethods.GetLayeredWindowAttributes(hwnd, out _, out var alpha, out var flags) &&
+                          (flags & NativeMethods.LWA_ALPHA) != 0 && alpha == 0;
+        var maximized = NativeMethods.IsZoomed(hwnd);
+
+        var identity = owned ? null : IdentityOf(hwnd, pid, window.ClassName, now);
+        return window with
+        {
+            AlternateHandle = identity?.Alternate ?? 0,
+            ProcessId = identity?.AppPid ?? pid,
+            AppUserModelId = identity?.AppId,
+            AppIdAuthoritative = identity?.Authoritative ?? false,
+            ExecutablePath = identity?.Path,
+            AppName = identity?.Name,
+            WindowRect = rect.ToPixelRect(),
+            FrameBounds = frame,
+            Minimized = minimized,
+            Maximized = maximized,
+            SquareCorners = maximized || HasSquareCorners(hwnd, style),
             Cloaked = cloaked,
             OnCurrentDesktop = onDesktop,
-            ToolWindow = (ex & NativeMethods.WS_EX_TOOLWINDOW) != 0,
-            AppWindowStyle = (ex & NativeMethods.WS_EX_APPWINDOW) != 0,
-            HasOwner = NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero,
-            ClassName = className,
-            Title = NativeMethods.WindowTitle(hwnd),
-            AppUserModelId = ReadAumid(identityHwnd, pid),
-            ExecutablePath = ReadExecutable(pid),
-            Dpi = monitors.DpiFor(bounds.IsEmpty ? windowRect.ToPixelRect() : bounds)
+            Transparent = transparent,
+            Title = NativeMethods.WindowTitle(hwnd)
         };
     }
 
-    private static IntPtr FindCoreWindow(IntPtr frame)
+    private static bool HasSquareCorners(IntPtr hwnd, int style)
     {
-        IntPtr found = IntPtr.Zero;
-        NativeMethods.EnumChildWindows(frame, (child, _) =>
+        const int doNotRound = 1, round = 2, roundSmall = 3;
+        const int thickFrame = 0x00040000;
+        if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, out int pref, sizeof(int)) == 0)
         {
-            if (NativeMethods.ClassName(child).Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase))
-            {
-                found = child;
-                return false;
-            }
-            return true;
-        }, IntPtr.Zero);
-        return found;
+            if (pref == doNotRound) return true;
+            if (pref is round or roundSmall) return false;
+        }
+        return (style & NativeMethods.WS_CAPTION) != NativeMethods.WS_CAPTION && (style & thickFrame) == 0;
     }
 
-    private static string? ReadAumid(IntPtr hwnd, uint pid)
+    private Identity IdentityOf(IntPtr hwnd, uint pid, string className, double now)
     {
-        var fromWindow = ReadWindowAumid(hwnd);
-        if (!string.IsNullOrEmpty(fromWindow)) return fromWindow;
-        return ReadProcessAumid(pid);
+        if (identities.TryGetValue(hwnd, out var cached) && cached.Pid == pid && now - cached.ReadAt < IdentityLifetime &&
+            (cached.Alternate != 0 || className != FrameClass || cached.AppId != null))
+            return cached;
+
+        var appPid = pid;
+        var core = IntPtr.Zero;
+        if (className == FrameClass)
+        {
+            core = NativeMethods.FindWindowExW(hwnd, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+            if (core != IntPtr.Zero) NativeMethods.GetWindowThreadProcessId(core, out appPid);
+        }
+
+        var (path, packageId) = AppResolver.ProcessIdentity(appPid);
+        var appId = resolver.AppIdFor(hwnd);
+        // For a UWP frame the resolver can answer with the host's own path.
+        if (className == FrameClass && appId != null && appId.Contains("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+            appId = core != IntPtr.Zero ? resolver.AppIdFor(core) : null;
+        var authoritative = appId != null;
+        appId ??= AppResolver.WindowAppId(hwnd) ?? packageId;
+
+        return identities[hwnd] = new Identity(pid, appPid, core.ToInt64(), appId, authoritative, path, Describe(path), now);
     }
 
-    private static string? ReadWindowAumid(IntPtr hwnd)
+    private string? Describe(string? path)
     {
-        var iid = typeof(IPropertyStore).GUID;
-        if (NativeMethods.SHGetPropertyStoreForWindow(hwnd, ref iid, out var store) != 0 || store == null)
-            return null;
+        if (path == null) return null;
+        if (descriptions.TryGetValue(path, out var name)) return name;
         try
         {
-            var key = NativeMethods.PKEY_AppUserModel_ID;
-            if (store.GetValue(ref key, out var value) != 0) return null;
-            try
-            {
-                const ushort vtLpwstr = 31;
-                const ushort vtBstr = 8;
-                if ((value.vt == vtLpwstr || value.vt == vtBstr) && value.pointerValue != IntPtr.Zero)
-                    return Marshal.PtrToStringUni(value.pointerValue);
-                return null;
-            }
-            finally
-            {
-                NativeMethods.PropVariantClear(ref value);
-            }
+            name = FileVersionInfo.GetVersionInfo(path).FileDescription?.Trim();
         }
-        finally
-        {
-            Marshal.ReleaseComObject(store);
-        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { name = null; }
+        return descriptions[path] = string.IsNullOrEmpty(name) ? null : name;
     }
 
-    private static string? ReadProcessAumid(uint pid)
+    public void Dispose()
     {
-        var process = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (process == IntPtr.Zero) return null;
-        try
-        {
-            uint length = 0;
-            NativeMethods.GetApplicationUserModelId(process, ref length, null);
-            if (length == 0) return null;
-            var buffer = new StringBuilder((int)length);
-            return NativeMethods.GetApplicationUserModelId(process, ref length, buffer) == 0
-                ? buffer.ToString()
-                : null;
-        }
-        finally
-        {
-            NativeMethods.CloseHandle(process);
-        }
-    }
-
-    private static string? ReadExecutable(uint pid)
-    {
-        var process = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (process == IntPtr.Zero) return null;
-        try
-        {
-            var size = 1024;
-            var buffer = new StringBuilder(size);
-            return NativeMethods.QueryFullProcessImageName(process, 0, buffer, ref size) ? buffer.ToString() : null;
-        }
-        finally
-        {
-            NativeMethods.CloseHandle(process);
-        }
+        resolver.Dispose();
+        if (desktops != null) Marshal.ReleaseComObject(desktops);
     }
 }

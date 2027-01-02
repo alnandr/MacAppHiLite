@@ -1,51 +1,68 @@
+using System.Diagnostics;
 using System.IO;
-using System.Text.Json;
 
 namespace AppHiLite.Windows;
 
-internal sealed class SettingsStore
+internal static class Clock
 {
-    private readonly string path;
+    private static readonly long Origin = Stopwatch.GetTimestamp();
+    public static double Now => Stopwatch.GetElapsedTime(Origin).TotalSeconds;
+}
 
-    public bool Enabled { get; set; } = true;
-    public HighlightColor Color { get; set; } = HighlightColor.Red;
+internal static class SettingsStore
+{
+    public static string Folder { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AppHiLite");
 
-    public SettingsStore()
+    private static string FilePath => Path.Combine(Folder, "settings.json");
+
+    public static bool Exists => File.Exists(FilePath);
+
+    public static Settings Load()
     {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AppHiLite");
-        Directory.CreateDirectory(folder);
-        path = Path.Combine(folder, "settings.json");
-        Load();
+        try { return Settings.FromJson(File.Exists(FilePath) ? File.ReadAllText(FilePath) : null); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("Load settings", e);
+            return new Settings();
+        }
     }
 
-    public void Save()
-    {
-        var json = JsonSerializer.Serialize(new Persist { Enabled = Enabled, Color = Color.ToString() });
-        File.WriteAllText(path, json);
-    }
-
-    private void Load()
+    public static void Save(Settings settings)
     {
         try
         {
-            if (!File.Exists(path)) return;
-            var stored = JsonSerializer.Deserialize<Persist>(File.ReadAllText(path));
-            if (stored == null) return;
-            Enabled = stored.Enabled;
-            if (Enum.TryParse<HighlightColor>(stored.Color, true, out var color))
-                Color = color;
+            Directory.CreateDirectory(Folder);
+            var temp = FilePath + ".tmp";
+            File.WriteAllText(temp, settings.ToJson());
+            File.Move(temp, FilePath, overwrite: true);
         }
-        catch (IOException)
-        {
-        }
-        catch (JsonException)
-        {
-        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Error("Save settings", e); }
     }
+}
 
-    private sealed class Persist
+/// <summary>Small local error log. Nothing is written while things work.</summary>
+internal static class Log
+{
+    private static readonly object Gate = new();
+    private static string? last;
+    public static string FilePath => Path.Combine(SettingsStore.Folder, "errors.log");
+
+    public static void Error(string context, Exception error)
     {
-        public bool Enabled { get; set; } = true;
-        public string Color { get; set; } = "Red";
+        var key = context + error.GetType().Name + error.Message;
+        lock (Gate)
+        {
+            if (key == last) return;
+            last = key;
+            try
+            {
+                Directory.CreateDirectory(SettingsStore.Folder);
+                var file = new FileInfo(FilePath);
+                if (file.Exists && file.Length > 256 * 1024) file.Delete();
+                File.AppendAllText(FilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {context}: {error}{Environment.NewLine}");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
     }
 }

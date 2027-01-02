@@ -1,31 +1,36 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- UI Automation ships with WPF. -->
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>AppHiLite.Windows</RootNamespace>
     <AssemblyName>AppHiLite</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>AppHiLite.ico</ApplicationIcon>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <ApplicationTitle>AppHiLite</ApplicationTitle>
-    <Product>AppHiLite</Product>
-    <Company>Plummers' Software LLC</Company>
-    <Copyright>Copyright © 2026 Plummers' Software LLC. All rights reserved.</Copyright>
+    <Product>AppHiLite for Windows (unofficial)</Product>
+    <AssemblyTitle>AppHiLite</AssemblyTitle>
+    <Company></Company>
+    <Copyright>Based on MacAppHiLite. Copyright © 2026 Plummers' Software LLC. All rights reserved.</Copyright>
     <Version>0.9.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>Highlight an app's windows by hovering its Windows 11 taskbar icon.</Description>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AppHiLite.Core\AppHiLite.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="app-icon.png">
-      <LogicalName>AppHiLite.Windows.app-icon.png</LogicalName>
-    </EmbeddedResource>
+    <EmbeddedResource Include="AppHiLite.ico" LogicalName="AppHiLite.ico" />
     <None Include="..\..\..\license.md" Link="license.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

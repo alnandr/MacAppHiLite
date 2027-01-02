@@ -7,52 +7,58 @@ public static class DpiMath
     public static float ScaleFromDpi(uint dpi) => dpi == 0 ? 1f : dpi / (float)DefaultDpi;
 
     public static int DipToPx(float dip, uint dpi) =>
-        (int)Math.Round(dip * ScaleFromDpi(dpi), MidpointRounding.AwayFromZero);
+        (int)MathF.Round(dip * ScaleFromDpi(dpi), MidpointRounding.AwayFromZero);
 
     public static float PxToDip(int px, uint dpi) => px / ScaleFromDpi(dpi);
 
-    /// <summary>Stroke widths stay readable on 1x 3440x1440 and on 125–200% scaling.</summary>
-    public static int WindowStrokePx(uint dpi) => Math.Max(3, DipToPx(5, dpi));
-
-    public static int IconStrokePx(uint dpi, int iconWidthPx)
+    /// <summary>Monitor that owns the largest share of the window, or -1 when there are no monitors.</summary>
+    public static int MonitorIndex(PixelRect window, IReadOnlyList<MonitorInfo> monitors)
     {
-        var dipWidth = PxToDip(iconWidthPx, dpi);
-        return Math.Max(2, DipToPx(Math.Min(3f, dipWidth * 0.07f), dpi));
-    }
-
-    public static int WindowGlowReachPx(uint dpi) => DipToPx(70, dpi);
-
-    public static int IconGlowReachPx(uint dpi, int iconWidthPx)
-    {
-        var dipWidth = PxToDip(iconWidthPx, dpi);
-        return DipToPx(Math.Min(40f, dipWidth * 0.60f), dpi);
-    }
-
-    public static int OverlayPaddingPx(int reachPx) => Math.Max(DipToPx(16, DefaultDpi), reachPx);
-
-    public static PixelRect OverlayBounds(PixelRect target, int paddingPx) => target.Inflate(paddingPx);
-
-    /// <summary>Monitor that owns the largest share of the window, including ultrawide layouts.</summary>
-    public static int MonitorIndex(PixelRect window, IReadOnlyList<PixelRect> monitors)
-    {
-        var bestIndex = 0;
-        long bestArea = -1;
+        if (monitors.Count == 0) return -1;
+        var best = 0;
+        long bestArea = 0;
+        long bestDistance = long.MaxValue;
         for (var i = 0; i < monitors.Count; i++)
         {
-            var area = window.Intersect(monitors[i]).Area;
+            var bounds = monitors[i].Bounds;
+            var area = window.Intersect(bounds).Area;
             if (area > bestArea)
             {
                 bestArea = area;
-                bestIndex = i;
+                best = i;
+            }
+            else if (bestArea == 0)
+            {
+                long dx = Math.Max(0, Math.Max(bounds.Left - window.MidX, window.MidX - bounds.Right));
+                long dy = Math.Max(0, Math.Max(bounds.Top - window.MidY, window.MidY - bounds.Bottom));
+                var distance = dx * dx + dy * dy;
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = i;
+                }
             }
         }
-        return monitors.Count == 0 ? -1 : bestIndex;
+        return best;
     }
 
-    public static uint DpiForWindow(PixelRect window, IReadOnlyList<PixelRect> monitors, IReadOnlyList<uint> dpis)
+    public static uint DpiFor(PixelRect window, IReadOnlyList<MonitorInfo> monitors)
     {
         var index = MonitorIndex(window, monitors);
-        if (index < 0 || index >= dpis.Count) return DefaultDpi;
-        return dpis[index] == 0 ? DefaultDpi : dpis[index];
+        return index < 0 || monitors[index].Dpi == 0 ? DefaultDpi : monitors[index].Dpi;
+    }
+
+    /// <summary>
+    /// The area an outline may paint in: the displays its target actually touches.
+    /// A maximized window's glow therefore stays off the neighbouring display.
+    /// </summary>
+    public static PixelRect ClipFor(PixelRect target, IReadOnlyList<MonitorInfo> monitors)
+    {
+        var clip = default(PixelRect);
+        foreach (var monitor in monitors)
+        {
+            if (!monitor.Bounds.Intersect(target).IsEmpty) clip = clip.Union(monitor.Bounds);
+        }
+        return clip;
     }
 }

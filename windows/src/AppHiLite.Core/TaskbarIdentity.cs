@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace AppHiLite;
 
-public sealed class TaskbarItem
+public sealed record TaskbarItem
 {
     public string Name { get; init; } = "";
     public string AutomationId { get; init; } = "";
@@ -12,34 +12,45 @@ public sealed class TaskbarItem
     public string? AppUserModelId { get; init; }
     public long WindowHandle { get; init; }
 
-    public PixelRect IconFrame => Geometry.IconFrame(Frame);
+    /// <summary>Stable across label changes such as "1 running window" becoming "2 running windows".</summary>
+    public string Key => AutomationId.Length > 0 ? AutomationId : Name;
+
+    public static TaskbarItem Create(string? name, string? automationId, string? className, PixelRect frame)
+    {
+        TaskbarIdentity.TryParseAutomationId(automationId, out var aumid, out var hwnd);
+        // Older builds expose the bare app ID.
+        if (aumid == null && hwnd == 0 && !string.IsNullOrWhiteSpace(automationId) &&
+            TaskbarIdentity.IsTaskListClass(className))
+            aumid = automationId.Trim();
+        return new TaskbarItem
+        {
+            Name = name ?? "",
+            AutomationId = automationId ?? "",
+            ClassName = className ?? "",
+            Frame = frame,
+            AppUserModelId = aumid,
+            WindowHandle = hwnd
+        };
+    }
 }
 
 public static partial class TaskbarIdentity
 {
+    public const string ButtonClass = "Taskbar.TaskListButtonAutomationPeer";
+
     private static readonly HashSet<string> SystemIds = new(StringComparer.OrdinalIgnoreCase)
     {
         "StartButton", "SearchButton", "TaskViewButton", "WidgetsButton",
-        "ShowDesktop", "SystemTrayIcon", "NotifyItemIcon"
+        "ShowDesktopStack", "ShowDesktop", "SystemTrayIcon", "NotifyItemIcon", "OverflowButton"
     };
 
-    public static bool IsAppButton(string? className, string? automationId, string? name)
-    {
-        if (IsSystemButton(automationId, name)) return false;
-        if (string.Equals(className, "Taskbar.TaskListButtonAutomationPeer", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (TryParseAutomationId(automationId, out _, out _)) return true;
-        return false;
-    }
+    public static bool IsTaskListClass(string? className) =>
+        string.Equals(className, ButtonClass, StringComparison.OrdinalIgnoreCase);
 
-    public static bool IsSystemButton(string? automationId, string? name)
+    public static bool IsAppButton(string? className, string? automationId)
     {
-        if (!string.IsNullOrEmpty(automationId) && SystemIds.Contains(automationId)) return true;
-        if (string.Equals(name, "Start", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(name, "Search", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(name, "Task view", StringComparison.OrdinalIgnoreCase)) return true;
-        if (string.Equals(name, "Widgets", StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+        if (!string.IsNullOrEmpty(automationId) && SystemIds.Contains(automationId)) return false;
+        return IsTaskListClass(className) || TryParseAutomationId(automationId, out _, out _);
     }
 
     public static bool TryParseAutomationId(string? automationId, out string? aumid, out long hwnd)
@@ -50,32 +61,73 @@ public static partial class TaskbarIdentity
         var id = automationId.Trim();
         if (id.StartsWith("Appid:", StringComparison.OrdinalIgnoreCase))
         {
-            aumid = id[6..].Trim();
-            return aumid.Length > 0;
+            var value = id[6..].Trim();
+            if (value.Length == 0) return false;
+            aumid = value;
+            return true;
         }
         if (id.StartsWith("Window:", StringComparison.OrdinalIgnoreCase))
         {
             var token = id[7..].Trim();
-            if (token.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) token = token[2..];
-            return long.TryParse(token, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out hwnd) && hwnd != 0;
+            var parsed = token.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                ? long.TryParse(token[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out hwnd)
+                : long.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out hwnd);
+            if (parsed && hwnd != 0) return true;
+            hwnd = 0;
         }
         return false;
     }
 
-    /// <summary>
-    /// English Windows appends " - N running windows" and "pinned". Other
-    /// languages keep the app name first, so take the leading segment.
-    /// </summary>
+    /// <summary>"Profile 6 - Edge - 2 running windows pinned" becomes "Profile 6 - Edge".</summary>
     public static string DisplayName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return "";
-        var trimmed = RunningSuffix().Replace(name.Trim(), "");
-        trimmed = PinnedSuffix().Replace(trimmed, "");
-        var dash = trimmed.IndexOf(" - ", StringComparison.Ordinal);
-        return dash > 0 ? trimmed[..dash].Trim() : trimmed.Trim();
+        var text = name.Trim();
+        var match = RunningSuffix().Match(text);
+        if (match.Success) return text[..match.Index].Trim();
+        return PinnedSuffix().Replace(text, "").Trim();
     }
 
-    [GeneratedRegex(@"\s+-\s+\d+\s+running windows?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    /// <summary>Candidate app names inside a label, most specific first.</summary>
+    public static IReadOnlyList<string> NameCandidates(string? name)
+    {
+        var display = DisplayName(name);
+        if (display.Length == 0) return [];
+        var candidates = new List<string> { display };
+        var parts = display.Split([" - ", " — ", " – "], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length > 1)
+        {
+            // Localized builds keep the count in the last segment.
+            candidates.Add(string.Join(" - ", parts[..^1]));
+            candidates.Add(parts[0]);
+            candidates.Add(parts[^1]);
+        }
+        return candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Expands a path-style app ID such as "{GUID}\Vendor\app.exe".</summary>
+    public static string? PathFromAppId(string? appId, Func<Guid, string?> knownFolder)
+    {
+        if (string.IsNullOrWhiteSpace(appId) || !appId.Contains('\\')) return null;
+        if (appId[0] == '{')
+        {
+            var end = appId.IndexOf('}');
+            if (end < 0 || !Guid.TryParse(appId[..(end + 1)], out var folder)) return null;
+            var root = knownFolder(folder);
+            return string.IsNullOrEmpty(root) ? null : root.TrimEnd('\\') + "\\" + appId[(end + 1)..].TrimStart('\\');
+        }
+        return appId.Length > 2 && (appId[1] == ':' || appId.StartsWith(@"\\")) ? appId : null;
+    }
+
+    public static string FileStem(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return "";
+        var file = path[(path.LastIndexOfAny(['\\', '/']) + 1)..];
+        var dot = file.LastIndexOf('.');
+        return dot > 0 ? file[..dot] : file;
+    }
+
+    [GeneratedRegex(@"\s+[-—–]\s+\d+\s+running windows?\b.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RunningSuffix();
 
     [GeneratedRegex(@"\s+pinned$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

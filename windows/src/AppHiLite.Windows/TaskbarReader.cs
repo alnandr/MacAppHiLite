@@ -1,111 +1,120 @@
+using System.Runtime.InteropServices;
 using System.Windows.Automation;
 
 namespace AppHiLite.Windows;
 
+internal readonly record struct Taskbar(IntPtr Handle, PixelRect Bounds);
+
+/// <summary>
+/// Reads app buttons straight from the taskbar's UI Automation tree, so our own overlays
+/// and the thumbnail flyout never take part in the hit test.
+/// </summary>
 internal sealed class TaskbarReader
 {
-    public TaskbarItem? ItemAt(int x, int y)
-    {
-        AutomationElement? element;
-        try
-        {
-            element = AutomationElement.FromPoint(new System.Windows.Point(x, y));
-        }
-        catch (ElementNotAvailableException)
-        {
-            return null;
-        }
-        if (element == null) return null;
+    private const double CacheSeconds = 0.75;
+    private const double MissRetrySeconds = 0.25;
 
-        var walker = TreeWalker.ControlViewWalker;
-        for (var current = element; current != null; current = SafeParent(walker, current))
+    private static readonly Condition AppButtons =
+        new PropertyCondition(AutomationElement.ClassNameProperty, TaskbarIdentity.ButtonClass);
+    private static readonly Condition AnyButton = new OrCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+
+    private readonly CacheRequest cache = new() { AutomationElementMode = AutomationElementMode.None };
+    private readonly Dictionary<IntPtr, (List<TaskbarItem> Items, double ReadAt)> cached = [];
+
+    public TaskbarReader()
+    {
+        cache.Add(AutomationElement.NameProperty);
+        cache.Add(AutomationElement.AutomationIdProperty);
+        cache.Add(AutomationElement.ClassNameProperty);
+        cache.Add(AutomationElement.BoundingRectangleProperty);
+        cache.Add(AutomationElement.IsOffscreenProperty);
+    }
+
+    public static List<Taskbar> Taskbars()
+    {
+        var bars = new List<Taskbar>();
+        foreach (var className in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
         {
-            var item = ReadButton(current);
-            if (item != null)
+            var hwnd = IntPtr.Zero;
+            while ((hwnd = NativeMethods.FindWindowExW(IntPtr.Zero, hwnd, className, null)) != IntPtr.Zero)
             {
-                if (!item.Frame.Inflate(2).Contains(x, y)) return null;
-                return item;
+                if (NativeMethods.IsWindowVisible(hwnd) && NativeMethods.GetWindowRect(hwnd, out var rect))
+                    bars.Add(new Taskbar(hwnd, rect.ToPixelRect()));
             }
-
-            var className = SafeClass(current);
-            if (className is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") break;
         }
-        return null;
+        return bars;
     }
 
-    public List<PixelRect> TaskbarRects()
+    /// <summary>False when another window, such as a full-screen game, covers the taskbar here.</summary>
+    public static bool IsExposed(Taskbar bar, int x, int y)
     {
-        var rects = new List<PixelRect>();
-        AddTray("Shell_TrayWnd", rects);
-        var secondary = IntPtr.Zero;
-        while (true)
+        var hit = NativeMethods.WindowFromPoint(new NativeMethods.POINT { X = x, Y = y });
+        if (hit == IntPtr.Zero) return false;
+        var root = NativeMethods.GetAncestor(hit, NativeMethods.GA_ROOT);
+        return root == bar.Handle || hit == bar.Handle;
+    }
+
+    public (TaskbarItem? Item, IReadOnlyList<TaskbarItem> Siblings) ItemAt(Taskbar bar, int x, int y)
+    {
+        var now = Clock.Now;
+        var fresh = cached.TryGetValue(bar.Handle, out var entry) && now - entry.ReadAt < CacheSeconds;
+        if (fresh)
         {
-            secondary = NativeMethods.FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null);
-            if (secondary == IntPtr.Zero) break;
-            if (NativeMethods.GetWindowRect(secondary, out var rect))
-                rects.Add(rect.ToPixelRect());
+            var hit = Find(entry.Items, x, y);
+            if (hit != null || now - entry.ReadAt < MissRetrySeconds) return (hit, entry.Items);
         }
-        return rects;
+        var items = Scan(bar.Handle);
+        if (cached.Count > 8) cached.Clear();
+        cached[bar.Handle] = (items, now);
+        return (Find(items, x, y), items);
     }
 
-    public static bool AutoHideEnabled()
+    private static TaskbarItem? Find(List<TaskbarItem> items, int x, int y) =>
+        items.FirstOrDefault(item => item.Frame.Contains(x, y));
+
+    public List<TaskbarItem> Scan(IntPtr taskbar)
     {
-        var data = new NativeMethods.APPBARDATA { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.APPBARDATA>() };
-        var state = NativeMethods.SHAppBarMessage(NativeMethods.ABM_GETSTATE, ref data);
-        return ((int)state & NativeMethods.ABS_AUTOHIDE) != 0;
+        var items = Query(taskbar, AppButtons, appOnly: true);
+        if (items.Count > 0) return items;
+
+        var bridge = IntPtr.Zero;
+        while ((bridge = NativeMethods.FindWindowExW(taskbar, bridge, "Windows.UI.Composition.DesktopWindowContentBridge", null)) != IntPtr.Zero)
+        {
+            items.AddRange(Query(bridge, AppButtons, appOnly: true));
+            if (items.Count > 0) return items;
+        }
+        // A future build may rename the class but keep the "Appid:" identifiers.
+        return Query(taskbar, AnyButton, appOnly: true);
     }
 
-    private static void AddTray(string className, List<PixelRect> rects)
-    {
-        var hwnd = NativeMethods.FindWindow(className, null);
-        if (hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(hwnd, out var rect))
-            rects.Add(rect.ToPixelRect());
-    }
+    public List<TaskbarItem> ScanAll(IntPtr taskbar) => Query(taskbar, AnyButton, appOnly: false);
 
-    private static TaskbarItem? ReadButton(AutomationElement element)
+    private List<TaskbarItem> Query(IntPtr root, Condition condition, bool appOnly)
     {
-        string className, automationId, name;
-        System.Windows.Rect bounds;
+        var items = new List<TaskbarItem>();
         try
         {
-            className = element.Current.ClassName ?? "";
-            automationId = element.Current.AutomationId ?? "";
-            name = element.Current.Name ?? "";
-            bounds = element.Current.BoundingRectangle;
+            var element = AutomationElement.FromHandle(root);
+            AutomationElementCollection found;
+            using (cache.Activate()) found = element.FindAll(TreeScope.Descendants, condition);
+            foreach (AutomationElement child in found)
+            {
+                var info = child.Cached;
+                var r = info.BoundingRectangle;
+                if (info.IsOffscreen || r.IsEmpty || double.IsInfinity(r.Width) || r.Width < 8 || r.Height < 8) continue;
+                if (appOnly && !TaskbarIdentity.IsAppButton(info.ClassName, info.AutomationId)) continue;
+                var frame = new PixelRect((int)Math.Round(r.Left), (int)Math.Round(r.Top),
+                    (int)Math.Round(r.Right), (int)Math.Round(r.Bottom));
+                items.Add(TaskbarItem.Create(info.Name, info.AutomationId, info.ClassName, frame));
+            }
         }
-        catch (ElementNotAvailableException)
+        catch (Exception e) when (e is ElementNotAvailableException or COMException or ArgumentException or InvalidOperationException)
         {
-            return null;
+            // Explorer restarted or the taskbar changed mid-scan. The next poll retries.
+            Log.Error("Taskbar scan", e);
         }
-
-        if (!TaskbarIdentity.IsAppButton(className, automationId, name)) return null;
-        if (bounds.IsEmpty || bounds.Width < 8 || bounds.Height < 8) return null;
-
-        TaskbarIdentity.TryParseAutomationId(automationId, out var aumid, out var hwnd);
-        return new TaskbarItem
-        {
-            Name = name,
-            AutomationId = automationId,
-            ClassName = className,
-            Frame = new PixelRect(
-                (int)Math.Floor(bounds.Left),
-                (int)Math.Floor(bounds.Top),
-                (int)Math.Ceiling(bounds.Right),
-                (int)Math.Ceiling(bounds.Bottom)),
-            AppUserModelId = aumid,
-            WindowHandle = hwnd
-        };
-    }
-
-    private static AutomationElement? SafeParent(TreeWalker walker, AutomationElement element)
-    {
-        try { return walker.GetParent(element); }
-        catch (ElementNotAvailableException) { return null; }
-    }
-
-    private static string SafeClass(AutomationElement element)
-    {
-        try { return element.Current.ClassName ?? ""; }
-        catch (ElementNotAvailableException) { return ""; }
+        return items;
     }
 }

@@ -2,40 +2,49 @@ namespace AppHiLite;
 
 public static class Geometry
 {
-    public const int TaskbarProximityPx = 8;
+    /// <summary>Index of the taskbar under the pointer, or -1.</summary>
+    public static int TaskbarAt(int x, int y, IReadOnlyList<PixelRect> taskbars)
+    {
+        for (var i = 0; i < taskbars.Count; i++)
+        {
+            if (taskbars[i].Contains(x, y)) return i;
+        }
+        return -1;
+    }
 
     /// <summary>
-    /// The pointer is over a taskbar, or within a few pixels of a monitor edge
-    /// that hosts an auto-hidden taskbar.
+    /// The rounded plate Windows 11 draws behind a taskbar button. Square buttons get a
+    /// centered square; labelled buttons on an uncombined taskbar get the full width.
     /// </summary>
-    public static bool NearTaskbar(int x, int y, IReadOnlyList<PixelRect> taskbars,
-                                   IReadOnlyList<PixelRect> monitors, bool autoHide)
+    public static PixelRect IconFrame(PixelRect button, uint dpi = DpiMath.DefaultDpi)
     {
-        foreach (var bar in taskbars)
-        {
-            if (bar.Inflate(TaskbarProximityPx).Contains(x, y)) return true;
-        }
+        var inset = DpiMath.DipToPx(4, dpi);
+        var side = Math.Min(button.Width, button.Height);
+        if (side - 2 * inset < 8) return button;
 
-        if (!autoHide) return false;
-        foreach (var monitor in monitors)
-        {
-            if (!monitor.Contains(x, y) && !monitor.Inflate(2).Contains(x, y)) continue;
-            var edge = Math.Min(Math.Min(x - monitor.Left, monitor.Right - 1 - x),
-                                Math.Min(y - monitor.Top, monitor.Bottom - 1 - y));
-            if (edge <= TaskbarProximityPx) return true;
-        }
-        return false;
+        if (button.Width > button.Height * 1.6f)
+            return new PixelRect(button.Left + inset / 2, button.Top + inset, button.Right - inset / 2, button.Bottom - inset);
+
+        var plate = Math.Min(side - inset, DpiMath.DipToPx(40, dpi));
+        if (button.Height - plate < inset) plate = button.Height - inset;
+        return PixelRect.FromSize(button.Left + (button.Width - plate) / 2, button.Top + (button.Height - plate) / 2, plate, plate);
     }
 
-    /// <summary>Windows 11 taskbar buttons include padding around the artwork.</summary>
-    public static PixelRect IconFrame(PixelRect button)
+    /// <summary>
+    /// Visible bounds to outline. Maximized windows sometimes extend past the work area,
+    /// which would hide part of the stroke.
+    /// </summary>
+    public static PixelRect VisibleBounds(PixelRect bounds, bool maximized, IReadOnlyList<MonitorInfo> monitors)
     {
-        var side = (int)Math.Round(Math.Min(button.Width, button.Height) * 0.72);
-        if (side < 8) side = Math.Min(button.Width, button.Height);
-        var left = button.MidX - side / 2;
-        var top = button.MidY - side / 2;
-        return PixelRect.FromSize(left, top, side, side);
+        if (monitors.Count == 0) return bounds;
+        var clip = DpiMath.ClipFor(bounds, monitors);
+        if (clip.IsEmpty) return default;
+        if (maximized)
+        {
+            var monitor = monitors[DpiMath.MonitorIndex(bounds, monitors)];
+            var work = monitor.WorkArea.IsEmpty ? monitor.Bounds : monitor.WorkArea;
+            return bounds.Intersect(work);
+        }
+        return bounds;
     }
-
-    public static bool SameBounds(PixelRect a, PixelRect b) => a.Equals(b);
 }
