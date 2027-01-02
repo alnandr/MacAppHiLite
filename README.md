@@ -6,6 +6,8 @@ Find an app’s windows on a crowded desktop. Hold the pointer over its Dock ico
 
 **[Download Beta 0.9 for macOS](https://github.com/davepl/MacAppHiLite/releases/download/v0.9-beta/MacAppHiLite-0.9-beta.zip)** · macOS 13 or later · Apple silicon and Intel
 
+This is an unofficial fork of [davepl/MacAppHiLite](https://github.com/davepl/MacAppHiLite). It adds display handling for a 34″ 3440×1440 ultrawide OLED and a [Windows 11 tray app](#windows-11) with the same hover-to-highlight behavior. The download above is the upstream macOS release. Upstream copyright and [license.md](license.md) stay in force.
+
 ## Install
 
 1. Download **MacAppHiLite-0.9-beta.zip** from [Releases](https://github.com/davepl/MacAppHiLite/releases/tag/v0.9-beta). The app is signed with Developer ID and notarized by Apple.
@@ -21,7 +23,8 @@ AppHiLite runs in the menu bar. It doesn’t add an icon to the Dock or start au
 - **Find covered windows.** The outlines draw above other apps. They ignore clicks and leave the original stacking order intact. Hidden, minimized and other-Space windows are excluded. Windows with the same bounds share one outline.
 - **Spot apps with no windows.** A faint, steady border around the icon means there are no matching on-screen windows.
 - **Pick a color.** Choose **Highlight Color → Red** or **Blue** from the menu bar. Red is the default. Your choice is saved.
-- **Control motion.** The outer glow pulses every 1.3 seconds. Turn on **System Settings → Accessibility → Display → Reduce Motion** for a steady glow, or use **Highlight on Hover** in the menu bar to pause the utility.
+- **Control motion.** The outer glow pulses every 1.3 seconds. Turn on **System Settings → Accessibility → Display → Reduce Motion** for a steady glow, or use **Highlight on Hover** in the menu bar to pause the utility. The steady glow is slightly dimmer, which is gentler on OLED panels.
+- **Ultrawide and mixed-scale displays.** Outlines follow WindowServer bounds on a 3440×1440 panel at native 1x or scaled HiDPI, use the backing scale of the display that holds most of the window, and snap window strokes to that pixel grid.
 
 ## Privacy and limitations
 
@@ -36,6 +39,20 @@ The Xcode project, app icon and license are included. For a private build, open 
 With Xcode installed in Applications, use `make` to build, `make run` to launch the local build and `make test` for the XCTest suite (macOS 14 or later). Quit any running copy before replacing it. Use a consistent signing identity across builds to preserve Accessibility access. Development and public builds have separate bundle identifiers.
 
 Publisher packaging instructions are in [docs/releasing.md](docs/releasing.md).
+
+## Windows 11
+
+A Windows 11 port lives in [`windows/`](windows/README.md). It runs in the system tray, finds the taskbar icon under the pointer with UI Automation, and draws click-through outlines that follow each window’s visible frame on every monitor.
+
+Install the .NET 10 SDK (`winget install Microsoft.DotNet.SDK.10`), then double-click `windows\run.cmd` or run:
+
+```powershell
+.\windows\run.cmd            # Build and start
+.\windows\run.cmd -Test      # Run the tests and a live self-test first
+.\windows\run.cmd -Install   # Install for your account with a Start menu shortcut
+```
+
+Click the tray icon to pause highlighting, pick Red or Blue, switch to a steady glow for OLED, or open a diagnostic report. See [windows/README.md](windows/README.md) for details.
 
 ## License
 

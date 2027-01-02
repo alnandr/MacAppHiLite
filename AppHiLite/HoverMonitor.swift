@@ -55,6 +55,7 @@ final class HoverMonitor {
     private var lastPoint: CGPoint?
     private var trackUntil: TimeInterval = 0
     private var nextPoll: TimeInterval = 0
+    private var screenObserver: NSObjectProtocol?
 
     func start() {
         guard timer == nil else { return }
@@ -62,11 +63,28 @@ final class HoverMonitor {
                           userInfo: nil, repeats: true)
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleScreenChange()
+                }
+            }
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+        clear()
+        timing = .idle
+    }
+
+    private func handleScreenChange() {
+        // Resolution, arrangement, or HiDPI scale changes invalidate frames.
         clear()
         timing = .idle
     }

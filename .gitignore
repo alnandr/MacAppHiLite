@@ -4,3 +4,7 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 /AppHiLite.app/
+windows/**/bin/
+windows/**/obj/
+windows/**/publish/
+windows/**/TestResults/

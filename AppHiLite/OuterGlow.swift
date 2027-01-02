@@ -98,7 +98,8 @@ final class OuterGlow {
             distances.map { NSNumber(value: Double(offset + $0 * (1 - offset))) }
         }
         strip.locations = stops([0, 0.05, 0.19, 0.34, 0.54, 0.76])
-        strip.opacity = 0.85
+        // The steady Reduce Motion glow is dimmer, which is gentler on OLED panels.
+        strip.opacity = reduceMotion ? 0.68 : 0.85
         if reduceMotion {
             strip.removeAnimation(forKey: "pulse")
             return

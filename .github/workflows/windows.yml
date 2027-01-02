@@ -1,0 +1,56 @@
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Test shared hover, matching, rendering, and DPI logic
+        run: dotnet test windows/tests/AppHiLite.Core.Tests/AppHiLite.Core.Tests.csproj -c Release
+
+  windows-build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Test
+        run: dotnet test windows/AppHiLite.sln -c Release
+      - name: Build Windows 11 app
+        run: dotnet publish windows/src/AppHiLite.Windows/AppHiLite.Windows.csproj -c Release -r win-x64 --self-contained false -o windows/publish
+      - name: Runtime self-test with a live taskbar hover
+        run: |
+          Start-Process explorer.exe 'C:\Windows'
+          Start-Process explorer.exe 'C:\Users'
+          Start-Process 'ms-settings:'
+          Start-Sleep 5
+          $report = Join-Path $env:RUNNER_TEMP 'selftest.txt'
+          $process = Start-Process windows/publish/AppHiLite.exe -ArgumentList '--self-test', $report, '--require-taskbar' -PassThru
+          if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'Self-test timed out' }
+          if (Test-Path $report) { Get-Content $report }
+          $log = Join-Path $env:LOCALAPPDATA 'AppHiLite/errors.log'
+          if (Test-Path $log) { Get-Content $log }
+          exit $process.ExitCode
+      - name: Launcher script
+        run: cmd /c "windows\run.cmd -Diagnose < NUL"

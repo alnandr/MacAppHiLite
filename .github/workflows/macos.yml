@@ -1,0 +1,21 @@
+name: macOS
+
+# Manual trigger: hosted macOS runners have repeatedly been unavailable for this fork.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test
+        run: xcodebuild -project AppHiLite.xcodeproj -scheme AppHiLite -destination 'platform=macOS' -configuration Debug build test CODE_SIGNING_ALLOWED=NO

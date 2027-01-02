@@ -7,6 +7,7 @@ final class OutlinePanel: NSPanel {
     private var glow: OuterGlow!
     private var lastStyle: Style?
     private var lastStart: CFTimeInterval?
+    private var lastScale: CGFloat = 0
     private var reducedMotion = false
     private let halo = CAShapeLayer()
     private let edge = CAShapeLayer()
@@ -53,18 +54,23 @@ final class OutlinePanel: NSPanel {
         // Keep the entire solid stroke visible even on maximized windows.
         let reach = icon ? OuterGlow.iconReach(width: target.width) : OuterGlow.windowReach
         let padding: CGFloat = max(16, ceil(reach))
+        let scale = Self.backingScale(for: target)
+        // AppKit places windows on whole points, so only the stroke snaps to pixels.
         let outer = target.insetBy(dx: -padding, dy: -padding).integral
-        if frame != outer || !isVisible || lastStart != start || lastStyle != style || reducedMotion != reduceMotion {
+        if frame != outer || !isVisible || lastStart != start || lastStyle != style
+            || reducedMotion != reduceMotion || lastScale != scale {
             lastStart = start
             lastStyle = style
+            lastScale = scale
             reducedMotion = reduceMotion
             setFrame(outer, display: false)
             let width: CGFloat = icon ? min(3, target.width * 0.07) : 5
-            let inset = padding + width / 2 + 1
+            let inset = width / 2 + 1
             // Round only the panel, keeping the path on the actual artwork edge.
+            let aligned = Geometry.pixelAlign(target, scale: scale).offsetBy(dx: -outer.minX, dy: -outer.minY)
             let rect = icon
                 ? target.offsetBy(dx: -outer.minX, dy: -outer.minY)
-                : CGRect(origin: .zero, size: outer.size).insetBy(dx: inset, dy: inset)
+                : aligned.insetBy(dx: inset, dy: inset)
             let radius = min(icon ? rect.width * 0.24 : 13, min(rect.width, rect.height) / 2)
             let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
             CATransaction.begin()
@@ -79,7 +85,7 @@ final class OutlinePanel: NSPanel {
             edge.opacity = faint ? 0.4 : 1
             for shape in [halo, edge, core] {
                 shape.frame = CGRect(origin: .zero, size: outer.size)
-                shape.contentsScale = backingScaleFactor
+                shape.contentsScale = scale
                 shape.path = path
             }
             halo.lineWidth = width + (icon ? 1 : 2)
@@ -90,5 +96,17 @@ final class OutlinePanel: NSPanel {
             CATransaction.commit()
             if !isVisible { orderFrontRegardless() }
         }
+    }
+
+    /// Use the destination display's scale. A panel created on the primary
+    /// screen otherwise keeps that scale after moving to a 1x 3440x1440 OLED
+    /// or a Retina laptop panel.
+    private static func backingScale(for target: CGRect) -> CGFloat {
+        let screens = NSScreen.screens
+        if let index = Geometry.screenIndex(containing: target, screens: screens.map(\.frame)),
+           screens.indices.contains(index) {
+            return screens[index].backingScaleFactor
+        }
+        return NSScreen.main?.backingScaleFactor ?? 1
     }
 }
